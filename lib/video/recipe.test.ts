@@ -1,6 +1,68 @@
 import { describe, expect, test } from "vitest";
 import { InvalidTrimError } from "@/lib/video/errors";
-import { normalizeTrim, outputFileName } from "@/lib/video/recipe";
+import {
+  BASE_RECIPE,
+  clipsOf,
+  isTimelineRecipe,
+  normalizeTrim,
+  outputFileName,
+  withClips,
+  type ClipEdit,
+  type EditRecipe,
+} from "@/lib/video/recipe";
+
+const file = (name: string) => new File([new Uint8Array(1)], name);
+const recipe = (): EditRecipe => ({ ...BASE_RECIPE, file: file("a.mp4") });
+const clip = (name: string, trim: ClipEdit["trim"] = null): ClipEdit => ({ file: file(name), trim, crop: null });
+
+describe("clipsOf / withClips", () => {
+  test("clipsOf lists clip 1 then moreClips; withClips is its inverse", () => {
+    const r: EditRecipe = {
+      ...recipe(),
+      trim: { start: 1, end: 5 },
+      crop: { left: 0, top: 0, width: 10, height: 10 },
+      moreClips: [clip("b.mp4", { start: 0, end: 2 }), clip("c.mp4")],
+    };
+    const clips = clipsOf(r);
+    expect(clips.map((c) => c.file.name)).toEqual(["a.mp4", "b.mp4", "c.mp4"]);
+    expect(clips[0]).toEqual({ file: r.file, trim: r.trim, crop: r.crop });
+    expect(withClips(r, clips)).toEqual(r);
+    const two = withClips(r, [clips[2], clips[0]]);
+    expect(two.file.name).toBe("c.mp4");
+    expect(two.moreClips.map((c) => c.file.name)).toEqual(["a.mp4"]);
+    expect(() => withClips(r, [])).toThrow();
+  });
+});
+
+describe("isTimelineRecipe", () => {
+  test("is false for BASE_RECIPE and true for each new field", () => {
+    const base = recipe();
+    expect(isTimelineRecipe(base)).toBe(false);
+    const changes: Partial<EditRecipe>[] = [
+      { speed: 2 },
+      { reverse: true },
+      { loop: 2 },
+      { volume: 1.5 },
+      { fadeInSec: 1 },
+      { fadeOutSec: 1 },
+      { text: { text: "Hi", sizePct: 5, color: "#ffffff", box: false, position: { anchor: "bottom" } } },
+      { watermark: { image: new Blob(["x"]), widthPct: 20, opacity: 1, position: { anchor: "top-right" } } },
+      { moreClips: [clip("b.mp4")] },
+    ];
+    for (const c of changes) expect(isTimelineRecipe({ ...base, ...c })).toBe(true);
+  });
+  test("a split alone is still a plain recipe", () => {
+    expect(isTimelineRecipe({ ...recipe(), splitSec: 90 })).toBe(false);
+  });
+});
+
+describe("part file names", () => {
+  test("numbered and plain", () => {
+    expect(outputFileName("Trip.MOV", "mp4", 2)).toBe("Trip-zimonza-part2.mp4");
+    expect(outputFileName("Trip.MOV", "mp4")).toBe("Trip-zimonza.mp4");
+  });
+});
+
 
 describe("normalizeTrim", () => {
   test("accepts a 0.1 s trim despite floating-point noise", () => {

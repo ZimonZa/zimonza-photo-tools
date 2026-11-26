@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { applyPreset, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
+import { applyPreset, PLATFORM_LIMITS, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
 import { BASE_RECIPE, MB } from "@/lib/video/recipe";
 
 const byId = (id: PresetId) => {
@@ -28,6 +28,15 @@ describe("applyPreset", () => {
       container: "mp4",
     });
   });
+  test("WhatsApp Status splits into Status-length parts", () => {
+    const out = applyPreset(r, byId("whatsapp-status"));
+    expect(out.splitSec).toBe(PLATFORM_LIMITS.whatsappStatusSeconds);
+    expect(out.container).toBe("mp4");
+  });
+  test("Form upload stores whole bytes", () => {
+    const size = applyPreset(r, byId("form"), 2.5000001).size;
+    expect(size.kind === "target" && Number.isInteger(size.bytes)).toBe(true);
+  });
   test("Form upload targets the given MB, default 10", () => {
     expect(applyPreset(r, byId("form"), 25).size).toEqual({ kind: "target", bytes: 25 * MB });
     expect(applyPreset(r, byId("form")).size).toEqual({ kind: "target", bytes: 10 * MB });
@@ -44,6 +53,7 @@ describe("applyPreset", () => {
       "Instagram Post (4:5)",
       "Square (1:1)",
       "WhatsApp",
+      "WhatsApp Status",
       "Form upload (under … MB)",
       "Custom",
     ]);

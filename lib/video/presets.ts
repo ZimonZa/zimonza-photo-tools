@@ -4,7 +4,7 @@ import { MB, type Container, type EditRecipe, type SizeMode } from "@/lib/video/
 /** Third-party figures; re-check before launch (spec section 6.3). */
 export const PLATFORM_LIMITS = { whatsappStatusSeconds: 90, instagramReelMaxSeconds: 180 };
 
-export type PresetId = "ig-reel" | "ig-post" | "ig-square" | "whatsapp" | "form" | "custom";
+export type PresetId = "ig-reel" | "ig-post" | "ig-square" | "whatsapp" | "whatsapp-status" | "form" | "custom";
 
 export interface VideoPreset {
   id: PresetId;
@@ -13,6 +13,8 @@ export interface VideoPreset {
   /** "ask-target" takes the size from the caller's target MB. */
   size?: SizeMode | "ask-target";
   container?: Container;
+  /** Part length in seconds; the export splits into parts this long. */
+  splitSec?: number;
 }
 
 const exact = (width: number, height: number): OutputFrame => ({ kind: "exact", width, height, fit: "cover" });
@@ -28,6 +30,14 @@ export const VIDEO_PRESETS: VideoPreset[] = [
     size: { kind: "quality", level: "balanced" },
     container: "mp4",
   },
+  {
+    id: "whatsapp-status",
+    label: "WhatsApp Status",
+    frame: { kind: "source", maxLongSide: 1280 },
+    size: { kind: "quality", level: "balanced" },
+    container: "mp4",
+    splitSec: PLATFORM_LIMITS.whatsappStatusSeconds,
+  },
   { id: "form", label: "Form upload (under … MB)", size: "ask-target", container: "mp4" },
   { id: "custom", label: "Custom" },
 ];
@@ -39,7 +49,8 @@ export function applyPreset(recipe: EditRecipe, preset: VideoPreset, targetMb?: 
   const next: EditRecipe = { ...recipe };
   if (preset.frame) next.frame = preset.frame;
   if (preset.container) next.container = preset.container;
-  if (preset.size === "ask-target") next.size = { kind: "target", bytes: (targetMb ?? DEFAULT_FORM_MB) * MB };
+  if (preset.splitSec !== undefined) next.splitSec = preset.splitSec;
+  if (preset.size === "ask-target") next.size = { kind: "target", bytes: Math.round((targetMb ?? DEFAULT_FORM_MB) * MB) };
   else if (preset.size) next.size = preset.size;
   return next;
 }

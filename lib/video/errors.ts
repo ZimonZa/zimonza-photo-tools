@@ -7,6 +7,25 @@ export class InvalidTrimError extends Error {
   }
 }
 
+/** An edit value (speed, loop, volume, fades, split, clips, text) is out of range. The message is for the user. */
+export class InvalidEditError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidEditError";
+  }
+}
+
+export class ReverseTooLongError extends Error {
+  /** Longest source (seconds) that can be reversed. */
+  readonly maxSec: number;
+
+  constructor(maxSec: number) {
+    super(`Reverse works on up to ${maxSec} seconds of video. Trim it shorter.`);
+    this.name = "ReverseTooLongError";
+    this.maxSec = maxSec;
+  }
+}
+
 export class InvalidSizeError extends Error {
   constructor(message = "The output size is too small or not a number.") {
     super(message);

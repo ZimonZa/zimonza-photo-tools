@@ -36,7 +36,8 @@ export const MIN_SIDE = 16;
 /** Largest side a Custom output size may be typed with, in px. */
 export const MAX_CUSTOM_SIDE = 4096;
 /** Aspect ratios this close count as the same shape. */
-const SAME_SHAPE_TOLERANCE = 0.01;
+/** Aspect ratios this close count as the same shape. */
+export const SAME_SHAPE_TOLERANCE = 0.01;
 
 /** Round down to an even number of px (encoders want even sides). */
 export const floorEven = (n: number) => Math.floor(n / 2) * 2;
