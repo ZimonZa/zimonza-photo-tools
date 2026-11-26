@@ -33,6 +33,16 @@ describe("applyPreset", () => {
     expect(out.splitSec).toBe(PLATFORM_LIMITS.whatsappStatusSeconds);
     expect(out.container).toBe("mp4");
   });
+  test("a destination preset after WhatsApp Status clears the split", () => {
+    const status = applyPreset(r, byId("whatsapp-status"));
+    expect(status.splitSec).toBe(90);
+    for (const id of ["ig-reel", "ig-post", "ig-square", "whatsapp", "form"] as const) {
+      expect(applyPreset(status, byId(id)).splitSec).toBeNull();
+    }
+  });
+  test("Custom keeps the split", () => {
+    expect(applyPreset({ ...r, splitSec: 30 }, byId("custom")).splitSec).toBe(30);
+  });
   test("Form upload stores whole bytes", () => {
     const size = applyPreset(r, byId("form"), 2.5000001).size;
     expect(size.kind === "target" && Number.isInteger(size.bytes)).toBe(true);

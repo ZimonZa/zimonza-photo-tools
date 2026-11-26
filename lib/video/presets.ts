@@ -13,22 +13,23 @@ export interface VideoPreset {
   /** "ask-target" takes the size from the caller's target MB. */
   size?: SizeMode | "ask-target";
   container?: Container;
-  /** Part length in seconds; the export splits into parts this long. */
-  splitSec?: number;
+  /** Part length in seconds, or null for one file. Left out (Custom), the recipe keeps its split. */
+  splitSec?: number | null;
 }
 
 const exact = (width: number, height: number): OutputFrame => ({ kind: "exact", width, height, fit: "cover" });
 
 export const VIDEO_PRESETS: VideoPreset[] = [
-  { id: "ig-reel", label: "Instagram Reel / Story", frame: exact(1080, 1920), container: "mp4" },
-  { id: "ig-post", label: "Instagram Post (4:5)", frame: exact(1080, 1350), container: "mp4" },
-  { id: "ig-square", label: "Square (1:1)", frame: exact(1080, 1080), container: "mp4" },
+  { id: "ig-reel", label: "Instagram Reel / Story", frame: exact(1080, 1920), container: "mp4", splitSec: null },
+  { id: "ig-post", label: "Instagram Post (4:5)", frame: exact(1080, 1350), container: "mp4", splitSec: null },
+  { id: "ig-square", label: "Square (1:1)", frame: exact(1080, 1080), container: "mp4", splitSec: null },
   {
     id: "whatsapp",
     label: "WhatsApp",
     frame: { kind: "source", maxLongSide: 1280 },
     size: { kind: "quality", level: "balanced" },
     container: "mp4",
+    splitSec: null,
   },
   {
     id: "whatsapp-status",
@@ -38,7 +39,7 @@ export const VIDEO_PRESETS: VideoPreset[] = [
     container: "mp4",
     splitSec: PLATFORM_LIMITS.whatsappStatusSeconds,
   },
-  { id: "form", label: "Form upload (under … MB)", size: "ask-target", container: "mp4" },
+  { id: "form", label: "Form upload (under … MB)", size: "ask-target", container: "mp4", splitSec: null },
   { id: "custom", label: "Custom" },
 ];
 
@@ -49,7 +50,7 @@ export function applyPreset(recipe: EditRecipe, preset: VideoPreset, targetMb?: 
   const next: EditRecipe = { ...recipe };
   if (preset.frame) next.frame = preset.frame;
   if (preset.container) next.container = preset.container;
-  if (preset.splitSec !== undefined) next.splitSec = preset.splitSec;
+  if ("splitSec" in preset && preset.splitSec !== undefined) next.splitSec = preset.splitSec;
   if (preset.size === "ask-target") next.size = { kind: "target", bytes: Math.round((targetMb ?? DEFAULT_FORM_MB) * MB) };
   else if (preset.size) next.size = preset.size;
   return next;
