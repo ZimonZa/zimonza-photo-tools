@@ -38,7 +38,11 @@ export function buildSegments(ranges: TrimRange[], speed: number, reverse: boole
   return segments;
 }
 
-/** The clip-relative source time shown at an absolute output time. */
+/**
+ * The clip-relative source time shown at an absolute output time.
+ * For a reversed segment, at `outStart` this is the exclusive `srcEnd`; engines should sample
+ * slightly inside, at `min(t, srcEnd - epsilon)`.
+ */
 export function sourceTimeAt(seg: Segment, outSec: number): number {
   const d = (outSec - seg.outStart) * seg.speed;
   return seg.reverse ? seg.srcEnd - d : seg.srcStart + d;
@@ -51,8 +55,13 @@ export function windowSegments(segments: Segment[], window: TrimRange): Segment[
     const o0 = Math.max(seg.outStart, window.start);
     const o1 = Math.min(seg.outEnd, window.end);
     if (o1 - o0 < MIN_PIECE_SEC) continue;
-    const a = sourceTimeAt(seg, o0);
-    const b = sourceTimeAt(seg, o1);
+    const clamp = (t: number) => Math.min(seg.srcEnd, Math.max(seg.srcStart, t));
+    const at = (o: number) =>
+      o === seg.outStart ? (seg.reverse ? seg.srcEnd : seg.srcStart)
+      : o === seg.outEnd ? (seg.reverse ? seg.srcStart : seg.srcEnd)
+      : clamp(sourceTimeAt(seg, o));
+    const a = at(o0);
+    const b = at(o1);
     out.push({ ...seg, srcStart: Math.min(a, b), srcEnd: Math.max(a, b), outStart: o0, outEnd: o1 });
   }
   return out;
@@ -63,27 +72,39 @@ export function needsResample(seg: Segment): boolean {
   return seg.speed !== 1 || seg.reverse;
 }
 
-/** Absolute output times of the frames of a resampled segment, at a constant rate. */
+/**
+ * Absolute output times of the frames of a resampled segment, on one global grid of k / fps, so the
+ * rate stays constant across adjacent segments and window cuts. A sliver under one step may have none.
+ */
 export function outputFrameTimes(seg: Segment, fps = OUTPUT_FPS): number[] {
-  const count = Math.max(1, Math.ceil((seg.outEnd - seg.outStart) * fps - 1e-6));
-  return Array.from({ length: count }, (_, i) => seg.outStart + i / fps);
+  const times: number[] = [];
+  for (let k = Math.ceil(seg.outStart * fps - 1e-6); k / fps < seg.outEnd - 1e-6; k++) times.push(k / fps + 0);
+  return times;
 }
 
-/** Part windows over the output. A remainder under MIN_PART_SEC joins the last part. */
+/**
+ * Part windows over the output; every part is at most splitSec. When the remainder after the last full
+ * part is under MIN_PART_SEC, that part and the remainder share their combined length evenly.
+ */
 export function partWindows(totalSec: number, splitSec: number | null): TrimRange[] {
   if (splitSec === null || splitSec <= 0 || splitSec >= totalSec) return [{ start: 0, end: totalSec }];
   const parts: TrimRange[] = [];
   let start = 0;
-  while (start < totalSec) {
-    let end = Math.min(start + splitSec, totalSec);
-    if (totalSec - end < MIN_PART_SEC) end = totalSec;
-    parts.push({ start, end });
-    start = end;
+  while (totalSec - start > splitSec) {
+    if (totalSec - start - splitSec < MIN_PART_SEC) {
+      const mid = start + (totalSec - start) / 2;
+      parts.push({ start, end: mid });
+      start = mid;
+      break;
+    }
+    parts.push({ start, end: start + splitSec });
+    start += splitSec;
   }
+  parts.push({ start, end: totalSec });
   return parts;
 }
 
-/** Linear fade gain (0..1) at an output time, for the picture and the sound. */
+/** Linear fade gain (0..1) at a whole-output time (not a part-window time), for the picture and the sound. */
 export function fadeGain(outSec: number, totalSec: number, fadeInSec: number, fadeOutSec: number): number {
   let g = 1;
   if (fadeInSec > 0) g = Math.min(g, outSec / fadeInSec);

@@ -58,9 +58,18 @@ describe("compose-plan", () => {
   test("partWindows joins a remainder under MIN_PART_SEC to the last part", () => {
     expect(MIN_PART_SEC).toBe(1);
     expect(partWindows(200, 90)).toEqual([{ start: 0, end: 90 }, { start: 90, end: 180 }, { start: 180, end: 200 }]);
-    expect(partWindows(180.5, 90)).toEqual([{ start: 0, end: 90 }, { start: 90, end: 180.5 }]);
+    expect(partWindows(180.5, 90)).toEqual([{ start: 0, end: 90 }, { start: 90, end: 135.25 }, { start: 135.25, end: 180.5 }]);
     expect(partWindows(60, null)).toEqual([{ start: 0, end: 60 }]);
     expect(partWindows(60, 90)).toEqual([{ start: 0, end: 60 }]);
+    for (const total of [90.2, 90.5, 180.9, 271, 200, 180]) {
+      const parts = partWindows(total, 90);
+      expect(parts[0].start).toBe(0);
+      expect(parts[parts.length - 1].end).toBe(total);
+      for (const p of parts) {
+        expect(p.end - p.start).toBeLessThanOrEqual(90 + 1e-9);
+        expect(p.end - p.start).toBeGreaterThanOrEqual(MIN_PART_SEC);
+      }
+    }
   });
 
   test("fadeGain ramps in and out", () => {
@@ -81,6 +90,53 @@ describe("compose-plan", () => {
     for (const f of c) {
       expect(f).toBeGreaterThanOrEqual(0.5);
       expect(f).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test("frame times sit on one global 30 fps grid", () => {
+    const [a, b] = [
+      { clip: 0, srcStart: 0, srcEnd: 1.01, outStart: 0, outEnd: 1.01, speed: 1, reverse: false },
+      { clip: 1, srcStart: 0, srcEnd: 1, outStart: 1.01, outEnd: 2.01, speed: 1, reverse: false },
+    ];
+    const ta = outputFrameTimes(a);
+    const tb = outputFrameTimes(b);
+    expect(ta).toHaveLength(31);
+    const all = [...ta, ...tb];
+    for (let i = 1; i < all.length; i++) expect(all[i] - all[i - 1]).toBeCloseTo(1 / 30, 9);
+    expect(tb[0]).toBeCloseTo(31 / 30, 9);
+    const [w] = windowSegments([a], { start: 0.5, end: 0.9 });
+    for (const t of outputFrameTimes(w)) expect(Math.abs(t * 30 - Math.round(t * 30))).toBeLessThan(1e-6);
+  });
+
+  test("window over a whole segment leaves the source range exact", () => {
+    for (const speed of [0.3, 3.7]) {
+      for (const reverse of [false, true]) {
+        const [seg] = buildSegments([{ start: 0.7, end: 9.3 }], speed, reverse, 1);
+        const [w] = windowSegments([seg], { start: 0, end: seg.outEnd });
+        expect([w.srcStart, w.srcEnd]).toEqual([0.7, 9.3]);
+      }
+    }
+  });
+
+  test("speed with reverse windows consistently, and boundary windows leave no sliver", () => {
+    const [rev] = buildSegments([{ start: 0, end: 8 }], 2, true, 1);
+    const [w] = windowSegments([rev], { start: 1, end: 3 });
+    expect([w.srcStart, w.srcEnd]).toEqual([2, 6]);
+    expect(sourceTimeAt(w, 1)).toBe(6);
+    const segs = buildSegments([{ start: 0, end: 4 }, { start: 0, end: 4 }], 1, false, 1);
+    const win = windowSegments(segs, { start: 4, end: 8 });
+    expect(win).toHaveLength(1);
+    expect(win[0].clip).toBe(1);
+  });
+
+  test("atempoChain product and range for awkward speeds", () => {
+    for (const s of [0.3, 3.7, 1.01, 2]) {
+      const c = atempoChain(s);
+      expect(Math.abs(c.reduce((a, b) => a * b, 1) - s)).toBeLessThan(1e-9);
+      for (const f of c) {
+        expect(f).toBeGreaterThanOrEqual(0.5);
+        expect(f).toBeLessThanOrEqual(2);
+      }
     }
   });
 });
