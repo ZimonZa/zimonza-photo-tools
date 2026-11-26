@@ -55,8 +55,8 @@ class Fifo {
 export class Resampler {
   private readonly step: number;
   private readonly bufs: Fifo[];
-  /** Fractional read position relative to bufs[ch].base. */
-  private pos = 0;
+  private totalIn = 0;
+  private emitted = 0;
 
   constructor(
     private readonly fromRate: number,
@@ -70,6 +70,7 @@ export class Resampler {
   push(planes: Float32Array[]): Float32Array[] {
     if (this.fromRate === this.toRate) return planes.map((p) => p.slice());
     for (let c = 0; c < this.channels; c++) this.bufs[c].append(planes[c]);
+    this.totalIn += planes[0].length;
     return this.drain(false);
   }
 
@@ -78,30 +79,31 @@ export class Resampler {
     return this.drain(true);
   }
 
+  /** Output sample n reads input position n * step; the total is round(in * to / from). */
   private drain(final: boolean): Float32Array[] {
-    const len = this.bufs[0].length;
-    // Positions i + frac need sample i + 1, except at the very end.
-    const limit = final ? len : len - 1;
-    const count = this.pos < limit ? Math.ceil((limit - this.pos) / this.step) : 0;
+    const f0 = this.bufs[0];
+    const end = f0.end;
+    const target = Math.round((this.totalIn * this.toRate) / this.fromRate);
+    // Interior positions need sample i + 1; only the final flush may clamp to the last sample.
+    const limit = final ? end : end - 1;
+    let count = limit > this.emitted * this.step ? Math.ceil((limit - this.emitted * this.step) / this.step) : 0;
+    count = Math.max(0, Math.min(count, target - this.emitted));
     const out = Array.from({ length: this.channels }, () => new Float32Array(count));
-    let pos = this.pos;
     for (let c = 0; c < this.channels; c++) {
-      const data = this.bufs[c].data;
+      const buf = this.bufs[c];
       const o = out[c];
-      pos = this.pos;
       for (let n = 0; n < count; n++) {
-        const i = Math.floor(pos);
-        const f = pos - i;
-        const a = data[i];
-        const b = i + 1 < len ? data[i + 1] : a;
-        o[n] = a + (b - a) * f;
-        pos += this.step;
+        const abs = (this.emitted + n) * this.step;
+        const i = Math.floor(abs);
+        const fr = abs - i;
+        const a = buf.data[i - buf.base];
+        const b = i + 1 < end ? buf.data[i + 1 - buf.base] : a;
+        o[n] = a + (b - a) * fr;
       }
     }
-    this.pos = pos;
-    const drop = Math.max(0, Math.min(Math.floor(pos), len));
-    for (const b of this.bufs) b.discardTo(b.base + drop);
-    this.pos -= drop;
+    this.emitted += count;
+    const keep = Math.floor(this.emitted * this.step);
+    for (const b of this.bufs) b.discardTo(keep);
     return out;
   }
 }
@@ -175,9 +177,12 @@ export class TimeStretcher {
 
   private process(final: boolean): void {
     for (;;) {
-      const p = Math.round(this.frameIndex * this.hopIn);
-      if (final ? p >= this.totalIn : p + SEARCH + FRAME > this.inputs[0].end) return;
-      const start = this.frameIndex === 0 ? 0 : this.bestStart(p);
+      const nominal = Math.round(this.frameIndex * this.hopIn);
+      if (final ? nominal >= this.totalIn : nominal + SEARCH + FRAME > this.inputs[0].end) return;
+      // On flush never read the zero padding as content: replay real material instead.
+      const maxStart = final && this.totalIn >= FRAME ? this.totalIn - FRAME : Infinity;
+      const p = Math.min(nominal, maxStart);
+      const start = this.frameIndex === 0 ? 0 : this.bestStart(p, Math.min(p + SEARCH, maxStart));
       this.addFrame(start);
       this.prevStart = start;
       this.frameIndex++;
@@ -187,7 +192,8 @@ export class TimeStretcher {
   /** Drops input no later frame can read (done once per push, not per frame). */
   private trimInput(): void {
     const nextP = Math.round(this.frameIndex * this.hopIn);
-    const keep = Math.max(0, Math.min(this.prevStart + HOP_OUT, nextP - SEARCH));
+    // Also keep what a clamped final frame may search (start <= totalIn - FRAME).
+    const keep = Math.max(0, Math.min(this.prevStart + HOP_OUT, nextP - SEARCH, this.totalIn - FRAME - SEARCH));
     for (const f of this.inputs) f.discardTo(keep);
   }
 
@@ -209,12 +215,11 @@ export class TimeStretcher {
   }
 
   /** Candidate start near `p` that best continues the previous frame. */
-  private bestStart(p: number): number {
+  private bestStart(p: number, hi: number): number {
     const f = this.inputs[0];
     const data = f.data;
     const tpl = this.prevStart + HOP_OUT - f.base;
     const lo = Math.max(0, p - SEARCH);
-    const hi = p + SEARCH;
     let best = p;
     let bestScore = -Infinity;
     const score = (c: number, stride: number): number => {
@@ -264,7 +269,10 @@ function softLimit(x: number): number {
   return Math.sign(x) * (0.9 + 0.1 * Math.tanh((a - 0.9) / 0.1));
 }
 
-/** Scales every sample in place; peaks are soft-limited, never hard-clipped. */
+/**
+ * Scales every sample in place; peaks are soft-limited, never hard-clipped.
+ * Volume 1 (100 %) leaves the audio untouched, bit-exact, like the plain path.
+ */
 export function applyVolume(planes: Float32Array[], volume: number): void {
   if (volume === 1) return;
   for (const p of planes) {
@@ -282,8 +290,10 @@ export function applyFade(
   rate: number,
   gainAt: (outSec: number) => number,
 ): void {
-  for (const p of planes) {
-    for (let i = 0; i < p.length; i++) p[i] *= gainAt(startOutSec + i / rate);
+  const n = planes.reduce((m, p) => Math.max(m, p.length), 0);
+  for (let i = 0; i < n; i++) {
+    const g = gainAt(startOutSec + i / rate);
+    for (const p of planes) if (i < p.length) p[i] *= g;
   }
 }
 
@@ -296,7 +306,11 @@ export function reversePlanes(planes: Float32Array[]): Float32Array[] {
   });
 }
 
-/** Mono is copied to both channels; more than two channels keep the first two. */
+/**
+ * Mono is copied to both channels; more than two channels keep the first two.
+ * For two or more channels this returns the caller's own planes, so do not
+ * modify the result in place while the decoder still owns them.
+ */
 export function toStereo(planes: Float32Array[]): [Float32Array, Float32Array] {
   if (planes.length === 0) throw new RangeError("no audio channels");
   if (planes.length === 1) return [planes[0].slice(), planes[0].slice()];

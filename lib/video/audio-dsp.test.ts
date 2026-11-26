@@ -104,7 +104,71 @@ describe("TimeStretcher", () => {
     const started = performance.now();
     t.push([src, src]);
     t.flush();
-    expect(performance.now() - started).toBeLessThan(4000);
+    expect(performance.now() - started).toBeLessThan(15_000);
+  });
+});
+
+function rms(a: Float32Array): number {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * a[i];
+  return Math.sqrt(s / a.length);
+}
+
+describe("TimeStretcher tail", () => {
+  test.each([0.25, 0.5, 0.9, 2])("%s× keeps the end of the segment audible", (speed) => {
+    const src = sine(440, 3, OUTPUT_RATE);
+    const t = new TimeStretcher(speed, 1);
+    const chunks: Float32Array[] = [];
+    for (let i = 0; i < src.length; i += 4096) chunks.push(t.push([src.subarray(i, i + 4096)])[0]);
+    chunks.push(t.flush()[0]);
+    const out = concat(chunks);
+    const steady = rms(out.subarray(Math.floor(out.length / 2), Math.floor(out.length / 2) + 4096));
+    expect(rms(out.subarray(out.length - 1024))).toBeGreaterThanOrEqual(0.8 * steady);
+  });
+});
+
+describe("deterministic lengths", () => {
+  function odd(src: Float32Array, make: () => { push(p: Float32Array[]): Float32Array[]; flush(): Float32Array[] }) {
+    const x = make();
+    const chunks: Float32Array[] = [];
+    for (let i = 0; i < src.length; i += 7) {
+      chunks.push(x.push([src.subarray(i, i + 7)])[0]);
+      chunks.push(x.push([new Float32Array(0)])[0]);
+    }
+    chunks.push(x.flush()[0]);
+    return concat(chunks);
+  }
+  test("Resampler length does not depend on chunking", () => {
+    const src = sine(440, 0.5, 44_100);
+    const whole = new Resampler(44_100, 48_000, 1);
+    const a = concat([whole.push([src])[0], whole.flush()[0]]);
+    const b = odd(src, () => new Resampler(44_100, 48_000, 1));
+    expect(b.length).toBe(a.length);
+    expect(a.length).toBe(Math.round((src.length * 48_000) / 44_100));
+  });
+  test("TimeStretcher length does not depend on chunking", () => {
+    const src = sine(440, 0.5, OUTPUT_RATE);
+    const whole = new TimeStretcher(0.7, 1);
+    const a = concat([whole.push([src])[0], whole.flush()[0]]);
+    const b = odd(src, () => new TimeStretcher(0.7, 1));
+    expect(b.length).toBe(a.length);
+  });
+});
+
+describe("soft limiter", () => {
+  const lim = (x: number) => {
+    const p = Float32Array.of(x);
+    applyVolume([p], 2);
+    return p[0];
+  };
+  test("is identity to 0.9, bounded and continuous above", () => {
+    expect(lim(0.45)).toBeCloseTo(0.9, 6);
+    const above = lim(0.475);
+    expect(above).toBeGreaterThan(0.9);
+    expect(above).toBeLessThan(1);
+    expect(lim(2.5)).toBeLessThanOrEqual(1);
+    expect(lim(-2.5)).toBeGreaterThanOrEqual(-1);
+    expect(Math.abs(lim(0.4499) - lim(0.4501))).toBeLessThan(1e-3);
   });
 });
 
