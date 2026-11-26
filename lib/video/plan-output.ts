@@ -43,7 +43,6 @@ export function estimateBytes(plan: EncodePlan, durationSec: number, targetBytes
 /** Throws `InvalidEditError` for an out-of-range timeline edit; `durationSec` is the output length. */
 function checkEdits(recipe: EditRecipe, durationSec: number): void {
   const L = EDIT_LIMITS;
-  if (recipe.moreClips.length + 1 > L.maxClips) throw new InvalidEditError(`You can join up to ${L.maxClips} clips.`);
   if (!(recipe.speed >= L.minSpeed && recipe.speed <= L.maxSpeed))
     throw new InvalidEditError("Speed must be between 0.25× and 4×.");
   if (!Number.isInteger(recipe.loop) || recipe.loop < 1 || recipe.loop > L.maxLoop)

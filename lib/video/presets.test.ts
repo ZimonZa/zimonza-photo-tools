@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { applyPreset, PLATFORM_LIMITS, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
+import { applyPreset, PLATFORM_LIMITS, STUDIO_PRESETS, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
 import { BASE_RECIPE, MB } from "@/lib/video/recipe";
 
 const byId = (id: PresetId) => {
@@ -8,6 +8,15 @@ const byId = (id: PresetId) => {
   return p;
 };
 const r = { ...BASE_RECIPE, file: new File([], "a.mp4") };
+
+describe("STUDIO_PRESETS", () => {
+  test("hides WhatsApp Status and keeps every other preset", () => {
+    expect(STUDIO_PRESETS.map((p) => p.id)).not.toContain("whatsapp-status");
+    expect(STUDIO_PRESETS.map((p) => p.id)).toEqual(
+      VIDEO_PRESETS.map((p) => p.id).filter((id) => id !== "whatsapp-status")
+    );
+  });
+});
 
 describe("applyPreset", () => {
   test("Instagram Reel is 1080x1920 cover in mp4", () => {

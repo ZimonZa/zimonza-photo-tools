@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { InvalidEditError, ReverseTooLongError, TargetTooSmallError } from "@/lib/video/errors";
+import { InvalidEditError, InvalidTrimError, ReverseTooLongError, TargetTooSmallError } from "@/lib/video/errors";
 import { planOutput } from "@/lib/video/plan-output";
 import { BASE_RECIPE, MB, type ClipEdit, type EditRecipe } from "@/lib/video/recipe";
 
@@ -136,5 +136,23 @@ describe("planOutput timeline", () => {
     expect(two.sourceBps).toBe(((150_000_000 + 30_000_000) * 8) / 120);
     expect(planOutput(INFO, r({ speed: 2 })).sourceBps).toBe(((150_000_000 * 8) / 60) * 2);
     expect(planOutput(INFO, r({ speed: 0.5 })).sourceBps).toBe((150_000_000 * 8) / 60);
+  });
+  test("limit values themselves are accepted", () => {
+    const text = { text: "x".repeat(200), sizePct: 5, color: "#ffffff", box: false, position: { anchor: "center" as const } };
+    const ok: Partial<EditRecipe>[] = [
+      { loop: 10 },
+      { fadeInSec: 0.5, fadeOutSec: 0.5 },
+      { fadeInSec: 3, fadeOutSec: 3 },
+      { speed: 0.25 },
+      { speed: 4 },
+      { text },
+      { splitSec: 5 },
+    ];
+    for (const o of ok) expect(() => planOutput(INFO, r(o))).not.toThrow();
+    expect(() => planOutput(infoOf({ durationSec: 180 }), r({ reverse: true }))).not.toThrow();
+  });
+  test("a bad trim on clip 2 wins over an out-of-range edit", () => {
+    const bad = { ...more(), trim: { start: 50, end: 40 } };
+    expect(() => planOutput(INFO, r({ speed: 9, moreClips: [bad] }), [INFO])).toThrow(InvalidTrimError);
   });
 });
