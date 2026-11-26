@@ -1,3 +1,4 @@
+import { InvalidEditError } from "@/lib/video/errors";
 import type { Size } from "@/lib/video/geometry";
 import type { ImageOverlay, OverlayPosition, TextOverlay } from "@/lib/video/recipe";
 
@@ -22,7 +23,7 @@ export function placeBox(position: OverlayPosition, frame: Size, box: Size): { x
   if ("anchor" in position) {
     const m = (Math.min(frame.width, frame.height) * OVERLAY_MARGIN_PCT) / 100;
     const a = position.anchor;
-    const x = a.endsWith("left") || a === "left" ? m : a.endsWith("right") || a === "right" ? maxX - m : maxX / 2;
+    const x = a.endsWith("left") ? m : a.endsWith("right") ? maxX - m : maxX / 2;
     const y = a.startsWith("top") ? m : a.startsWith("bottom") ? maxY - m : maxY / 2;
     return { x: clamp(x, 0, maxX), y: clamp(y, 0, maxY) };
   }
@@ -32,7 +33,7 @@ export function placeBox(position: OverlayPosition, frame: Size, box: Size): { x
   };
 }
 
-/** Font px from `sizePct`, shrunk until the widest line fits 92 % of the frame width. `measure` gives that width at a font size. */
+/** Font px from `sizePct`, shrunk until the widest line fits 92 % of the frame width. Only the width is fitted: many lines can still exceed the frame height. `measure` gives that width at a font size. */
 export function textFontPx(text: TextOverlay, frame: Size, measure: (fontPx: number) => number): number {
   const start = Math.max(1, Math.round((Math.min(frame.width, frame.height) * text.sizePct) / 100));
   const limit = MAX_TEXT_WIDTH * frame.width;
@@ -54,10 +55,10 @@ function drawWatermark(ctx: OffscreenCanvasRenderingContext2D, bitmap: ImageBitm
 }
 
 function drawText(ctx: OffscreenCanvasRenderingContext2D, t: TextOverlay, frame: Size) {
-  const lines = t.text.split("\n");
+  const lines = t.text.split("\n").map((l) => l.trim());
   const widest = (px: number) => {
     ctx.font = TEXT_FONT(px);
-    return Math.max(0, ...lines.map((l) => ctx.measureText(l.trim()).width));
+    return Math.max(0, ...lines.map((l) => ctx.measureText(l).width));
   };
   const px = textFontPx(t, frame, widest);
   const pad = px * PADDING_EM;
@@ -77,25 +78,31 @@ function drawText(ctx: OffscreenCanvasRenderingContext2D, t: TextOverlay, frame:
   ctx.restore();
 }
 
-/** Draws the watermark, then the text on top, into one transparent canvas the size of the frame. Null when there is nothing to draw. */
+/** Draws the watermark, then the text on top, into one transparent canvas the size of the frame. Null when there is nothing to draw (blank text counts as nothing). Rejects with `InvalidEditError` when the watermark image cannot be decoded. */
 export async function renderOverlayFrame(
   text: TextOverlay | null,
   watermark: ImageOverlay | null,
   frame: Size,
 ): Promise<OffscreenCanvas | null> {
-  if (!text && !watermark) return null;
+  const drawnText = text && text.text.trim() ? text : null;
+  if (!drawnText && !watermark) return null;
   const size = { width: Math.round(frame.width), height: Math.round(frame.height) };
   const canvas = new OffscreenCanvas(size.width, size.height);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("2D canvas is not available");
   if (watermark) {
-    const bitmap = await createImageBitmap(watermark.image);
+    let bitmap: ImageBitmap;
+    try {
+      bitmap = await createImageBitmap(watermark.image);
+    } catch {
+      throw new InvalidEditError("The watermark image can't be read. Use a PNG or JPG file.");
+    }
     try {
       drawWatermark(ctx, bitmap, watermark, size);
     } finally {
       bitmap.close();
     }
   }
-  if (text) drawText(ctx, text, size);
+  if (drawnText) drawText(ctx, drawnText, size);
   return canvas;
 }
