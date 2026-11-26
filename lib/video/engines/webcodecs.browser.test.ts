@@ -8,12 +8,13 @@ import { inspectMp4, pixelAt } from "@/lib/video/test-utils/mp4";
 
 const NO_EDITS: EncodeJob["edits"] = { rotate: 0, flipH: false, flipV: false, crop: null, fit: null };
 
-function job(partial: Omit<EncodeJob, "signal" | "onProgress" | "edits" | "container"> & Partial<EncodeJob>): EncodeJob {
+function job(partial: Omit<EncodeJob, "signal" | "onProgress" | "edits" | "container" | "timeline"> & Partial<EncodeJob>): EncodeJob {
   return {
     signal: new AbortController().signal,
     onProgress: () => {},
     edits: NO_EDITS,
     container: "mp4",
+    timeline: null,
     ...partial,
   };
 }

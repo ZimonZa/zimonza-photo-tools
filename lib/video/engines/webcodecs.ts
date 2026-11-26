@@ -15,20 +15,21 @@ import {
 } from "mediabunny";
 import type { EncodePlan } from "@/lib/video/bitrate";
 import { createBlurFitter } from "@/lib/video/engines/blur-fit";
-import type { EncodeJob, SupportCheck, VideoEngine, VideoInfo } from "@/lib/video/engines/types";
+import { encodeTimeline } from "@/lib/video/engines/composer";
+import type { EncodeJob, SupportCheck, TimelineJob, VideoEngine, VideoInfo } from "@/lib/video/engines/types";
 import { EngineUnsupportedError, ExportCanceledError } from "@/lib/video/errors";
 import { mediabunnyTransform, type FrameEdits } from "@/lib/video/frame";
 import type { Container } from "@/lib/video/recipe";
 
 export type BitrateMode = "constant" | "variable";
 
-/** What each output container holds. */
-const FORMATS = {
+/** What each output container holds. Shared with the composer. */
+export const FORMATS = {
   mp4: { video: "avc", audio: "aac", videoName: "H.264", mimeType: "video/mp4" },
   webm: { video: "vp9", audio: "opus", videoName: "VP9", mimeType: "video/webm" },
 } as const;
 
-function outputFormat(container: Container): Mp4OutputFormat | WebMOutputFormat {
+export function outputFormat(container: Container): Mp4OutputFormat | WebMOutputFormat {
   return container === "webm" ? new WebMOutputFormat() : new Mp4OutputFormat({ fastStart: "in-memory" });
 }
 
@@ -60,7 +61,7 @@ export async function probeWithMediabunny(file: File): Promise<VideoInfo> {
 let aacReady: Promise<void> | null = null;
 
 /** Some browsers (older iOS Safari) can't encode AAC natively; load the free software encoder only then. */
-function ensureAacEncoder(): Promise<void> {
+export function ensureAacEncoder(): Promise<void> {
   aacReady ??= (async () => {
     if (!(await canEncodeAudio("aac"))) {
       const { registerAacEncoder } = await import("@mediabunny/aac-encoder");
@@ -123,6 +124,8 @@ interface Attempt {
 }
 
 async function encode(job: EncodeJob): Promise<Blob> {
+  // Timeline recipes need the low-level composer; plain ones keep the proven Conversion path.
+  if (job.timeline) return encodeTimeline({ ...job, timeline: job.timeline });
   const { file, info, trim, plan, edits, container, signal, onProgress } = job;
   const format = FORMATS[container];
   if (signal.aborted) throw new ExportCanceledError();
@@ -211,7 +214,8 @@ export interface DeviceEncoders {
   canEncodeAudio(codec: "aac" | "opus", plan: EncodePlan): Promise<boolean>;
 }
 
-const deviceEncoders: DeviceEncoders = {
+/** This browser's encoders. Shared with the composer, which picks its bitrate mode with them. */
+export const deviceEncoders: DeviceEncoders = {
   hasVideoEncoder: () => typeof VideoEncoder !== "undefined",
   canEncodeVideo: (codec, plan, bitrateMode) =>
     canEncodeVideo(codec, {
@@ -223,12 +227,16 @@ const deviceEncoders: DeviceEncoders = {
     canEncodeAudio(codec, { numberOfChannels: 2, sampleRate: 48_000, quality: new Quality({ bitrate: plan.audioBps }) }),
 };
 
-/** The fast engine's precheck: can this device read the file and encode `plan` into `container`? */
+/**
+ * The fast engine's precheck: can this device read the file (with a timeline, every clip) and encode
+ * `plan` into `container`?
+ */
 export async function checkFastEngine(
   info: VideoInfo,
   plan: EncodePlan,
   container: Container,
-  encoders: DeviceEncoders = deviceEncoders
+  encoders: DeviceEncoders = deviceEncoders,
+  timeline: TimelineJob | null = null
 ): Promise<SupportCheck> {
   if (!encoders.hasVideoEncoder()) {
     return { ok: false, reason: "This browser has no built-in video encoder." };
@@ -236,10 +244,15 @@ export async function checkFastEngine(
   if (!info.readableByMediabunny) {
     return { ok: false, reason: "The fast engine can't read this file type." };
   }
+  const unreadable = timeline?.clips.findIndex((c) => !c.info.readableByMediabunny) ?? -1;
+  if (unreadable >= 0) {
+    return { ok: false, reason: `The fast engine can't read clip ${unreadable + 1}.` };
+  }
   const { video, videoName, audio } = FORMATS[container];
   // AAC falls back to a software encoder (see `ensureAacEncoder`); Opus has none. Checked before
-  // the video size because no smaller size would fix it.
-  const wantAudio = plan.audioBps > 0 && info.hasAudio;
+  // the video size because no smaller size would fix it. A timeline writes sound (silence for clips
+  // without any) whenever the plan has audio.
+  const wantAudio = plan.audioBps > 0 && (timeline !== null || info.hasAudio);
   if (wantAudio && audio === "opus" && !(await encoders.canEncodeAudio("opus", plan))) {
     return { ok: false, reason: "This browser can't encode Opus audio for WebM." };
   }
@@ -252,6 +265,6 @@ export async function checkFastEngine(
 
 export const webcodecsEngine: VideoEngine = {
   id: "webcodecs",
-  precheck: (info, plan, container) => checkFastEngine(info, plan, container),
+  precheck: (info, plan, container, timeline) => checkFastEngine(info, plan, container, deviceEncoders, timeline ?? null),
   encode,
 };

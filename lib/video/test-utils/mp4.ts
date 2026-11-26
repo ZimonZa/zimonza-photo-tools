@@ -26,6 +26,10 @@ export interface Mp4Inspection {
   height: number;
   rotation: number;
   durationSec: number;
+  /** Number of video packets (frames); 0 without a video track. */
+  videoFrames: number;
+  /** End of the audio track's last sample, or null without an audio track. */
+  audioDurationSec: number | null;
 }
 
 /** Read back an encoded file the way a player would. Test-only. */
@@ -43,6 +47,8 @@ export async function inspectMp4(blob: Blob): Promise<Mp4Inspection> {
       height: video?.displayHeight ?? 0,
       rotation: video?.rotation ?? 0,
       durationSec: await input.computeDuration(),
+      videoFrames: video ? (await video.computePacketStats()).packetCount : 0,
+      audioDurationSec: audio ? await audio.computeDuration() : null,
     };
   } finally {
     input.dispose();

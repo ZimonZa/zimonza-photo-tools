@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { VideoInfo } from "@/lib/video/engines/types";
+import type { TimelineJob, VideoInfo } from "@/lib/video/engines/types";
 import {
   checkFastEngine,
   initWithBitrateFallback,
@@ -128,5 +128,36 @@ describe("checkFastEngine", () => {
     );
     expect(check).toEqual({ ok: true });
     expect(modes).toEqual(["constant", "variable"]);
+  });
+
+  describe("with a timeline", () => {
+    const timeline = (infos: VideoInfo[]): TimelineJob => ({
+      clips: infos.map((info) => ({ file: new File([], "clip.mp4"), info, crop: null, fit: null })),
+      segments: [],
+      totalSec: 10,
+      window: { start: 0, end: 10 },
+      volume: 1,
+      fadeInSec: 0,
+      fadeOutSec: 0,
+      text: null,
+      watermark: null,
+    });
+
+    test("every clip must be readable, and the reason names the clip", async () => {
+      const unreadable = { ...INFO, readableByMediabunny: false };
+      expect(await checkFastEngine(INFO, MUTED, "mp4", encoders(), timeline([INFO, INFO]))).toEqual({ ok: true });
+      expect(await checkFastEngine(INFO, MUTED, "mp4", encoders(), timeline([INFO, INFO, unreadable]))).toEqual({
+        ok: false,
+        reason: "The fast engine can't read clip 3.",
+      });
+    });
+
+    test("audio in the plan needs Opus for WebM even when clip 1 is silent", async () => {
+      const silent = { ...INFO, hasAudio: false, audioCodec: null };
+      expect(await checkFastEngine(silent, WITH_AUDIO, "webm", noOpus, timeline([silent, INFO]))).toEqual({
+        ok: false,
+        reason: "This browser can't encode Opus audio for WebM.",
+      });
+    });
   });
 });

@@ -15,14 +15,21 @@ export interface TestClipOptions {
   /**
    * What each frame shows (ignored with `noise`). `moving`: a shifting colour with a white bar.
    * `quadrants`: red top-left, green top-right, blue bottom-left, white bottom-right, in coded pixels.
+   * `halves`: red for the first half of the clip, blue for the second.
    */
-  pattern?: "moving" | "quadrants" | "solid-red";
+  pattern?: "moving" | "quadrants" | "solid-red" | "halves";
+  /** Frames per second (default 30). */
+  fps?: number;
+  /** Seconds between key frames (Mediabunny's default when unset). */
+  keyFrameIntervalSec?: number;
+  /** Frequency of the audio sine tone (default 440). */
+  toneHz?: number;
 }
 
-const FPS = 30;
+const DEFAULT_FPS = 30;
 const SAMPLE_RATE = 48_000;
 
-function drawPattern(ctx: OffscreenCanvasRenderingContext2D, o: TestClipOptions, frame: number): void {
+function drawPattern(ctx: OffscreenCanvasRenderingContext2D, o: TestClipOptions, frame: number, totalFrames: number): void {
   const { width: w, height: h } = o;
   switch (o.pattern ?? "moving") {
     case "quadrants": {
@@ -40,6 +47,10 @@ function drawPattern(ctx: OffscreenCanvasRenderingContext2D, o: TestClipOptions,
       ctx.fillStyle = "#f00";
       ctx.fillRect(0, 0, w, h);
       return;
+    case "halves":
+      ctx.fillStyle = frame < totalFrames / 2 ? "#f00" : "#00f";
+      ctx.fillRect(0, 0, w, h);
+      return;
     case "moving":
       ctx.fillStyle = `hsl(${(frame * 12) % 360} 70% 50%)`;
       ctx.fillRect(0, 0, w, h);
@@ -50,25 +61,31 @@ function drawPattern(ctx: OffscreenCanvasRenderingContext2D, o: TestClipOptions,
 
 /** Synthesize an H.264 (+ AAC) MP4 in the browser. Test-only. */
 export async function makeTestClip(o: TestClipOptions): Promise<File> {
+  const fps = o.fps ?? DEFAULT_FPS;
+  const toneHz = o.toneHz ?? 440;
   const canvas = new OffscreenCanvas(o.width, o.height);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("No 2D context");
 
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
-  const video = new CanvasSource(canvas, { codec: "avc", quality: new Quality({ bitrate: 2_000_000 }) });
-  output.addVideoTrack(video, { frameRate: FPS, rotation: o.rotation ?? 0 });
+  const video = new CanvasSource(canvas, {
+    codec: "avc",
+    quality: new Quality({ bitrate: 2_000_000 }),
+    ...(o.keyFrameIntervalSec !== undefined ? { keyFrameInterval: o.keyFrameIntervalSec } : {}),
+  });
+  output.addVideoTrack(video, { frameRate: fps, rotation: o.rotation ?? 0 });
   const audio = o.audio ? new AudioBufferSource({ codec: "aac", quality: new Quality({ bitrate: 128_000 }) }) : null;
   if (audio) output.addAudioTrack(audio);
   await output.start();
 
   const noise = o.noise ? ctx.createImageData(o.width, o.height) : null;
   let seed = 0x9e3779b9;
-  const totalFrames = Math.round(o.seconds * FPS);
+  const totalFrames = Math.round(o.seconds * fps);
 
   // Interleave one second of video with one second of audio so the muxer never waits on a track.
-  for (let second = 0; second * FPS < totalFrames; second++) {
-    const end = Math.min(totalFrames, (second + 1) * FPS);
-    for (let i = second * FPS; i < end; i++) {
+  for (let second = 0; second * fps < totalFrames; second++) {
+    const end = Math.min(totalFrames, (second + 1) * fps);
+    for (let i = second * fps; i < end; i++) {
       if (noise) {
         const px = new Uint32Array(noise.data.buffer);
         for (let p = 0; p < px.length; p++) {
@@ -79,17 +96,17 @@ export async function makeTestClip(o: TestClipOptions): Promise<File> {
         }
         ctx.putImageData(noise, 0, 0);
       } else {
-        drawPattern(ctx, o, i);
+        drawPattern(ctx, o, i, totalFrames);
       }
-      await video.add((o.startAt ?? 0) + i / FPS, 1 / FPS);
+      await video.add((o.startAt ?? 0) + i / fps, 1 / fps);
     }
     if (audio) {
-      const length = Math.round(((end - second * FPS) / FPS) * SAMPLE_RATE);
+      const length = Math.round(((end - second * fps) / fps) * SAMPLE_RATE);
       const buffer = new AudioBuffer({ length, numberOfChannels: 2, sampleRate: SAMPLE_RATE });
       const offset = second * SAMPLE_RATE;
       for (let ch = 0; ch < 2; ch++) {
         const data = buffer.getChannelData(ch);
-        for (let s = 0; s < length; s++) data[s] = 0.3 * Math.sin((2 * Math.PI * 440 * (offset + s)) / SAMPLE_RATE);
+        for (let s = 0; s < length; s++) data[s] = 0.3 * Math.sin((2 * Math.PI * toneHz * (offset + s)) / SAMPLE_RATE);
       }
       await audio.add(buffer);
     }
