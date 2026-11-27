@@ -2,36 +2,33 @@ import {
   ALL_FORMATS,
   BlobSource,
   BufferTarget,
-  canEncodeAudio,
-  canEncodeVideo,
   Conversion,
   ConversionCanceledError,
   Input,
-  Mp4OutputFormat,
   Output,
   Quality,
-  WebMOutputFormat,
   type ConversionVideoOptions,
+  type Mp4OutputFormat,
+  type WebMOutputFormat,
 } from "mediabunny";
 import type { EncodePlan } from "@/lib/video/bitrate";
 import { createBlurFitter } from "@/lib/video/engines/blur-fit";
 import { encodeTimeline } from "@/lib/video/engines/composer";
+import {
+  deviceEncoders,
+  ensureAacEncoder,
+  FORMATS,
+  outputFormat,
+  videoBitrateMode,
+  type BitrateMode,
+  type DeviceEncoders,
+} from "@/lib/video/engines/encode-formats";
 import type { EncodeJob, SupportCheck, TimelineJob, VideoEngine, VideoInfo } from "@/lib/video/engines/types";
 import { EngineUnsupportedError, ExportCanceledError } from "@/lib/video/errors";
 import { mediabunnyTransform, type FrameEdits } from "@/lib/video/frame";
 import type { Container } from "@/lib/video/recipe";
 
-export type BitrateMode = "constant" | "variable";
-
-/** What each output container holds. Shared with the composer. */
-export const FORMATS = {
-  mp4: { video: "avc", audio: "aac", videoName: "H.264", mimeType: "video/mp4" },
-  webm: { video: "vp9", audio: "opus", videoName: "VP9", mimeType: "video/webm" },
-} as const;
-
-export function outputFormat(container: Container): Mp4OutputFormat | WebMOutputFormat {
-  return container === "webm" ? new WebMOutputFormat() : new Mp4OutputFormat({ fastStart: "in-memory" });
-}
+export type { BitrateMode, DeviceEncoders } from "@/lib/video/engines/encode-formats";
 
 /** Read a clip's basics. Throws when Mediabunny can't read the container or finds no video. */
 export async function probeWithMediabunny(file: File): Promise<VideoInfo> {
@@ -56,19 +53,6 @@ export async function probeWithMediabunny(file: File): Promise<VideoInfo> {
   } finally {
     input.dispose();
   }
-}
-
-let aacReady: Promise<void> | null = null;
-
-/** Some browsers (older iOS Safari) can't encode AAC natively; load the free software encoder only then. */
-export function ensureAacEncoder(): Promise<void> {
-  aacReady ??= (async () => {
-    if (!(await canEncodeAudio("aac"))) {
-      const { registerAacEncoder } = await import("@mediabunny/aac-encoder");
-      registerAacEncoder();
-    }
-  })();
-  return aacReady;
 }
 
 interface Discarded {
@@ -207,26 +191,6 @@ async function encode(job: EncodeJob): Promise<Blob> {
   }
 }
 
-/** What the device can encode. Injectable so the precheck's rules can be tested outside a browser. */
-export interface DeviceEncoders {
-  hasVideoEncoder(): boolean;
-  canEncodeVideo(codec: "avc" | "vp9", plan: EncodePlan, mode: BitrateMode): Promise<boolean>;
-  canEncodeAudio(codec: "aac" | "opus", plan: EncodePlan): Promise<boolean>;
-}
-
-/** This browser's encoders. Shared with the composer, which picks its bitrate mode with them. */
-export const deviceEncoders: DeviceEncoders = {
-  hasVideoEncoder: () => typeof VideoEncoder !== "undefined",
-  canEncodeVideo: (codec, plan, bitrateMode) =>
-    canEncodeVideo(codec, {
-      width: plan.width,
-      height: plan.height,
-      quality: new Quality({ bitrate: plan.videoBps, bitrateMode }),
-    }),
-  canEncodeAudio: (codec, plan) =>
-    canEncodeAudio(codec, { numberOfChannels: 2, sampleRate: 48_000, quality: new Quality({ bitrate: plan.audioBps }) }),
-};
-
 /**
  * The fast engine's precheck: can this device read the file (with a timeline, every clip) and encode
  * `plan` into `container`?
@@ -256,8 +220,7 @@ export async function checkFastEngine(
   if (wantAudio && audio === "opus" && !(await encoders.canEncodeAudio("opus", plan))) {
     return { ok: false, reason: "This browser can't encode Opus audio for WebM." };
   }
-  const canEncodeIn = (bitrateMode: BitrateMode) => encoders.canEncodeVideo(video, plan, bitrateMode);
-  if (!(await canEncodeIn("constant")) && !(await canEncodeIn("variable"))) {
+  if ((await videoBitrateMode(video, plan, encoders)) === null) {
     return { ok: false, reason: `This browser can't encode ${videoName} at ${plan.width}×${plan.height}.`, smallerMayWork: true };
   }
   return { ok: true };

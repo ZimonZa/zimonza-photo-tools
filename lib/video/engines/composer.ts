@@ -31,7 +31,7 @@ import {
 } from "@/lib/video/compose-plan";
 import { createBlurFitter } from "@/lib/video/engines/blur-fit";
 import type { ComposeClip, EncodeJob, TimelineJob } from "@/lib/video/engines/types";
-import { deviceEncoders, ensureAacEncoder, FORMATS, outputFormat, type BitrateMode } from "@/lib/video/engines/webcodecs";
+import { ensureAacEncoder, FORMATS, outputFormat, videoBitrateMode } from "@/lib/video/engines/encode-formats";
 import { EngineUnsupportedError, ExportCanceledError } from "@/lib/video/errors";
 import { mediabunnyTransform, type FrameEdits } from "@/lib/video/frame";
 import type { Rotation, Size } from "@/lib/video/geometry";
@@ -277,9 +277,7 @@ export async function encodeTimeline(job: EncodeJob & { timeline: TimelineJob })
   const overlay = await renderOverlayFrame(timeline.text, timeline.watermark, plan);
   checkAbort();
   // Constant mode tracks the requested bitrate far more closely, where the device offers it.
-  const bitrateMode: BitrateMode = (await deviceEncoders.canEncodeVideo(format.video, plan, "constant"))
-    ? "constant"
-    : "variable";
+  const bitrateMode = (await videoBitrateMode(format.video, plan)) ?? "variable";
   checkAbort();
 
   const canvas = new OffscreenCanvas(plan.width, plan.height);
