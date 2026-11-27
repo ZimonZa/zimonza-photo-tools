@@ -150,6 +150,16 @@ describe("checkFastEngine", () => {
         ok: false,
         reason: "The fast engine can't read clip 3.",
       });
+      // Clip 1 is also `info`; in a timeline it is named like the others.
+      expect(await checkFastEngine(unreadable, MUTED, "mp4", encoders(), timeline([unreadable, INFO]))).toEqual({
+        ok: false,
+        reason: "The fast engine can't read clip 1.",
+      });
+      // Without a timeline the message is unchanged.
+      expect(await checkFastEngine(unreadable, MUTED, "mp4", encoders())).toEqual({
+        ok: false,
+        reason: "The fast engine can't read this file type.",
+      });
     });
 
     test("audio in the plan needs Opus for WebM even when clip 1 is silent", async () => {

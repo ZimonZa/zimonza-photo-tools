@@ -1,3 +1,4 @@
+import { ALL_FORMATS, AudioBufferSink, BlobSource, Input } from "mediabunny";
 import { describe, expect, test } from "vitest";
 import { buildSegments } from "@/lib/video/compose-plan";
 import { encodeTimeline, reverseWindowFrames } from "@/lib/video/engines/composer";
@@ -70,9 +71,30 @@ function timelineJob(clips: ComposeClip[], o: TimelineOptions = {}): EncodeJob &
   };
 }
 
-async function expectPixel(out: Blob, x: number, y: number, atSec: number, is: (p: Rgb) => boolean) {
+async function expectPixel(out: Blob, x: number, y: number, atSec: number, is: (p: Rgb) => boolean, label = "") {
   const px = await pixelAt(out, x, y, atSec);
-  expect(is(px), `${is.name} at (${x},${y}) ${atSec}s: ${px}`).toBe(true);
+  expect(is(px), `${label}${is.name} at (${x},${y}) ${atSec}s: ${px}`).toBe(true);
+}
+
+/** Root mean square of every audio sample in the file, over all channels. */
+async function audioRms(blob: Blob): Promise<number> {
+  const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    if (!track) throw new Error("No audio track");
+    let sum = 0;
+    let count = 0;
+    for await (const { buffer } of new AudioBufferSink(track).buffers()) {
+      for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+        const data = buffer.getChannelData(ch);
+        for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+        count += buffer.length;
+      }
+    }
+    return Math.sqrt(sum / count);
+  } finally {
+    input.dispose();
+  }
 }
 
 const isDark = (p: Rgb) => p.every((c) => c < 40);
@@ -133,6 +155,67 @@ describe("encodeTimeline", () => {
     await expectPixel(out, 240, 60, 1.5, isGreen);
     await expectPixel(out, 80, 180, 1.5, isBlue);
     await expectPixel(out, 240, 180, 1.5, isRed);
+  });
+
+  // A mirrored file (a selfie camera's) must keep its own flip, combined with its turn and the user's
+  // edits exactly as the plain Conversion path does. Corners: top-left, top-right, bottom-left, bottom-right.
+  test.each([
+    { name: "mirrored", rotation: 0 as const, rotate: 0 as const, size: [W, H], shows: [isGreen, isRed, isWhite, isBlue] },
+    { name: "turned and mirrored", rotation: 90 as const, rotate: 0 as const, size: [H, W], shows: [isRed, isBlue, isGreen, isWhite] },
+    {
+      name: "turned, mirrored and turned back by the user",
+      rotation: 90 as const,
+      rotate: 90 as const,
+      size: [W, H],
+      shows: [isGreen, isRed, isWhite, isBlue],
+    },
+  ])("a $name file keeps its own flip, as on the plain path", async ({ rotation, rotate, size, shows }) => {
+    const file = await makeTestClip({ seconds: 1, width: W, height: H, audio: false, rotation, flip: true, pattern: "quadrants" });
+    const mirrored: ComposeClip = { file, info: await probeWithMediabunny(file), crop: null, fit: null };
+    const [width, height] = size;
+    const o = { plan: { ...PLAN, width, height }, edits: { ...NO_EDITS, rotate } };
+    const composed = await encodeTimeline(timelineJob([mirrored], o));
+    const plain = await webcodecsEngine.encode({ ...timelineJob([mirrored], o), timeline: null });
+    const corners = [
+      [width / 4, height / 4],
+      [(3 * width) / 4, height / 4],
+      [width / 4, (3 * height) / 4],
+      [(3 * width) / 4, (3 * height) / 4],
+    ];
+    for (let i = 0; i < corners.length; i++) {
+      const [x, y] = corners[i];
+      await expectPixel(plain, x, y, 0.5, shows[i], "plain path: ");
+      await expectPixel(composed, x, y, 0.5, shows[i], "composer: ");
+    }
+  });
+
+  test.each([
+    // The green top-right quadrant: the frame's shape, so it fills the frame.
+    { fit: null, crop: { left: 160, top: 0, width: 160, height: 120 } },
+    // The left half, red over blue: portrait, so it sits whole in columns 80-240 over its blurred copy.
+    { fit: "blur" as const, crop: { left: 0, top: 0, width: 160, height: 240 } },
+  ])("each clip keeps its own crop ($fit fit)", async ({ fit, crop }) => {
+    const whole = await clip({ seconds: 1, pattern: "quadrants" });
+    const cropped = await clip({ seconds: 1, pattern: "quadrants" }, { fit, crop });
+    const out = await encodeTimeline(timelineJob([whole, cropped]));
+    await expectPixel(out, 80, 60, 0.5, isRed);
+    await expectPixel(out, 240, 180, 0.5, isWhite);
+    if (fit === null) {
+      for (const [x, y] of [
+        [80, 60],
+        [240, 60],
+        [80, 180],
+        [240, 180],
+      ]) {
+        await expectPixel(out, x, y, 1.5, isGreen);
+      }
+    } else {
+      await expectPixel(out, 160, 60, 1.5, isRed);
+      await expectPixel(out, 160, 180, 1.5, isBlue);
+      const picture = await pixelAt(out, 160, 60, 1.5);
+      const beside = await pixelAt(out, 20, 60, 1.5);
+      expect(notBlack(beside) && beside[0] < picture[0] - 20, `background ${beside} vs picture ${picture}`).toBe(true);
+    }
   });
 
   test("blur-fit merge shows the whole other-shaped clip", async () => {
@@ -212,6 +295,19 @@ describe("encodeTimeline", () => {
     expect(reverseWindowFrames(160, 120)).toBe(90); // never more than 90
   });
 
+  test("reverse of a merge plays the last clip first, each backwards", async () => {
+    const halves = await clip({ seconds: 2, pattern: "halves" });
+    const red = await clip({ seconds: 1, pattern: "solid-red" });
+    const out = await encodeTimeline(timelineJob([halves, red], { reverse: true }));
+    const m = await inspectMp4(out);
+    expect(m.durationSec).toBeGreaterThan(2.9);
+    expect(m.durationSec).toBeLessThan(3.1);
+    expect(Math.abs(m.videoFrames - 90)).toBeLessThanOrEqual(2);
+    await expectPixel(out, 160, 120, 0.5, isRed); // clip 2
+    await expectPixel(out, 160, 120, 1.5, isBlue); // clip 1's end first
+    await expectPixel(out, 160, 120, 2.5, isRed); // clip 1's start last
+  });
+
   test("loop 3 repeats the whole sequence", async () => {
     const halves = await clip({ seconds: 2, pattern: "halves" });
     const out = await encodeTimeline(timelineJob([halves], { loop: 3 }));
@@ -273,19 +369,28 @@ describe("encodeTimeline", () => {
     // A window starting between two steps of the 30 fps grid still has a picture from its first instant.
     const offGrid = await encodeTimeline(timelineJob([halves], { speed: 2, window: { start: 1.01, end: 2 } }));
     await expectPixel(offGrid, 160, 120, 0, isBlue);
+
+    // A window ending between two grid steps: the last frame stops there instead of running 1/30 s past it.
+    const ragged = await inspectMp4(await encodeTimeline(timelineJob([halves], { speed: 2, window: { start: 1, end: 1.51 } })));
+    expect(ragged.durationSec).toBeGreaterThan(0.505);
+    expect(ragged.durationSec).toBeLessThan(0.515);
   });
 
   test("the audio track is silence for the window when the plan has audio", async () => {
     const tone = await clip({ seconds: 3, audio: true });
+    expect(await audioRms(tone.file)).toBeGreaterThan(0.1); // the source is a loud tone
     const plan = { ...PLAN, audioBps: 96_000 };
-    const mp4 = await inspectMp4(await encodeTimeline(timelineJob([tone], { plan, window: { start: 0.5, end: 2.5 } })));
-    expect(mp4).toMatchObject({ videoCodec: "avc", audioCodec: "aac" });
-    expect(mp4.audioDurationSec).toBeGreaterThan(1.9);
-    expect(mp4.audioDurationSec).toBeLessThan(2.1);
+    const mp4 = await encodeTimeline(timelineJob([tone], { plan, window: { start: 0.5, end: 2.5 } }));
+    const m = await inspectMp4(mp4);
+    expect(m).toMatchObject({ videoCodec: "avc", audioCodec: "aac" });
+    expect(m.audioDurationSec).toBeGreaterThan(1.9);
+    expect(m.audioDurationSec).toBeLessThan(2.1);
+    expect(await audioRms(mp4)).toBeLessThan(1e-4);
 
     const webm = await encodeTimeline(timelineJob([tone], { plan, container: "webm" }));
     expect(webm.type).toBe("video/webm");
     expect(await inspectMp4(webm)).toMatchObject({ videoCodec: "vp9", audioCodec: "opus", width: W, height: H });
+    expect(await audioRms(webm)).toBeLessThan(1e-4);
   });
 
   test("progress grows to 1", async () => {

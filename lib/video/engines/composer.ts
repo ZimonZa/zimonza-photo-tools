@@ -32,9 +32,10 @@ import {
 import { createBlurFitter } from "@/lib/video/engines/blur-fit";
 import type { ComposeClip, EncodeJob, TimelineJob } from "@/lib/video/engines/types";
 import { ensureAacEncoder, FORMATS, outputFormat, videoBitrateMode } from "@/lib/video/engines/encode-formats";
+import { sinkTransform } from "@/lib/video/engines/sink-transform";
 import { EngineUnsupportedError, ExportCanceledError } from "@/lib/video/errors";
-import { mediabunnyTransform, type FrameEdits } from "@/lib/video/frame";
-import type { Rotation, Size } from "@/lib/video/geometry";
+import type { FrameEdits } from "@/lib/video/frame";
+import type { Size } from "@/lib/video/geometry";
 import { renderOverlayFrame } from "@/lib/video/overlay";
 
 /** Decoded canvases one reverse window may hold at once, in bytes. */
@@ -70,11 +71,12 @@ interface ClipReader {
 }
 
 /**
- * The sink turns by the file's own rotation plus the user's (its `rotation` replaces the file's), flips,
- * then crops in the turned and flipped picture, as the Conversion path does. Same-shape and cover clips
- * come out at the plan size; blur-fit clips come out whole and are fitted over their blurred copy.
+ * The sink turns and mirrors by the file's own metadata and then the user's edits (its `rotation` and
+ * `flip` replace the file's, so `sinkTransform` combines them as Conversion does), then crops in the
+ * turned and flipped picture. Same-shape and cover clips come out at the plan size; blur-fit clips come
+ * out whole and are fitted over their blurred copy.
  */
-function clipReader(
+async function clipReader(
   track: InputVideoTrack,
   clip: ComposeClip,
   edits: FrameEdits,
@@ -82,10 +84,10 @@ function clipReader(
   reversed: boolean,
   out: OffscreenCanvasRenderingContext2D,
   blurFitter: () => ReturnType<typeof createBlurFitter>
-): ClipReader {
-  const { rotate, flip } = mediabunnyTransform(edits.rotate, edits.flipH, edits.flipV);
+): Promise<ClipReader> {
+  const { rotation, flip } = sinkTransform(await track.getRotation(), await track.getFlip(), edits.rotate, edits.flipH, edits.flipV);
   const transform: CanvasSinkOptions = {
-    rotation: ((clip.info.rotation + rotate) % 360) as Rotation,
+    rotation,
     flip,
     crop: clip.crop ?? undefined,
     // A reverse window keeps many canvases alive, so each must be its own; forward play reuses a few.
@@ -94,8 +96,9 @@ function clipReader(
   const startSec = clip.info.startSec;
   if (clip.fit === "blur") {
     const fit = blurFitter();
+    // The display size, turned by the user (a mirror doesn't change the shape).
     const turned =
-      rotate % 180 === 0
+      edits.rotate % 180 === 0
         ? { width: clip.info.width, height: clip.info.height }
         : { width: clip.info.height, height: clip.info.width };
     return {
@@ -163,7 +166,6 @@ async function decodeLatest(r: ClipReader, wanted: number[], check: Check): Prom
   const end = r.startSec + wanted[wanted.length - 1] + 1 / OUTPUT_FPS;
   try {
     for await (const wc of r.sink.canvases(first, end)) {
-      check();
       const ts = wc.timestamp - r.startSec;
       // Times before this frame show the previous one.
       while (picked.length < wanted.length && wanted[picked.length] < ts - EPS) {
@@ -173,6 +175,8 @@ async function decodeLatest(r: ClipReader, wanted: number[], check: Check): Prom
       if (prev && !prevPicked) freeCanvas(prev.canvas);
       prev = wc;
       prevPicked = false;
+      // Checked once `prev` holds this canvas, so a failure here still frees it.
+      check();
       if (picked.length === wanted.length) break;
     }
     while (picked.length < wanted.length) {
@@ -316,7 +320,7 @@ export async function encodeTimeline(job: EncodeJob & { timeline: TimelineJob })
         throw new EngineUnsupportedError(`The fast engine can't decode clip ${i + 1}.`);
       }
       const reversed = segments.some((s) => s.clip === i && s.reverse);
-      readers.set(i, clipReader(track, clip, edits, plan, reversed, ctx, blurFitter));
+      readers.set(i, await clipReader(track, clip, edits, plan, reversed, ctx, blurFitter));
       checkAbort();
     }
     await output.start();
@@ -337,10 +341,12 @@ export async function encodeTimeline(job: EncodeJob & { timeline: TimelineJob })
           ctx.fillStyle = `rgba(0,0,0,${1 - gain})`;
           ctx.fillRect(0, 0, plan.width, plan.height);
         }
-        // The window's first frame starts the file, even when the 30 fps grid starts a little later.
+        // The window's first frame starts the file, even when the 30 fps grid starts a little later, and
+        // its last stops at the window's end rather than a whole grid step past it.
         const start = first ? window.start : outSec;
+        const end = Math.min(outSec + durationSec, window.end);
         first = false;
-        await video.add(start - window.start, durationSec + (outSec - start));
+        await video.add(start - window.start, end - start);
       };
       for (const seg of segments) {
         const reader = readers.get(seg.clip);

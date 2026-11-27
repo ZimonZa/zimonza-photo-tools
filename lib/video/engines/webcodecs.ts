@@ -205,12 +205,13 @@ export async function checkFastEngine(
   if (!encoders.hasVideoEncoder()) {
     return { ok: false, reason: "This browser has no built-in video encoder." };
   }
-  if (!info.readableByMediabunny) {
-    return { ok: false, reason: "The fast engine can't read this file type." };
-  }
+  // In a timeline every clip, clip 1 included, is named by its number.
   const unreadable = timeline?.clips.findIndex((c) => !c.info.readableByMediabunny) ?? -1;
   if (unreadable >= 0) {
     return { ok: false, reason: `The fast engine can't read clip ${unreadable + 1}.` };
+  }
+  if (!info.readableByMediabunny) {
+    return { ok: false, reason: "The fast engine can't read this file type." };
   }
   const { video, videoName, audio } = FORMATS[container];
   // AAC falls back to a software encoder (see `ensureAacEncoder`); Opus has none. Checked before

@@ -8,6 +8,8 @@ export interface TestClipOptions {
   height: number;
   audio: boolean;
   rotation?: Rotation;
+  /** Mark the track mirrored (applied after `rotation`), like a selfie camera's file. */
+  flip?: boolean;
   /** Random noise frames — hard to compress, so encoders actually use the bitrate they're given. */
   noise?: boolean;
   /** First video timestamp in seconds (camera / broadcast files often don't start at 0). Video-only clips. */
@@ -73,7 +75,7 @@ export async function makeTestClip(o: TestClipOptions): Promise<File> {
     quality: new Quality({ bitrate: 2_000_000 }),
     ...(o.keyFrameIntervalSec !== undefined ? { keyFrameInterval: o.keyFrameIntervalSec } : {}),
   });
-  output.addVideoTrack(video, { frameRate: fps, rotation: o.rotation ?? 0 });
+  output.addVideoTrack(video, { frameRate: fps, rotation: o.rotation ?? 0, ...(o.flip ? { flip: true } : {}) });
   const audio = o.audio ? new AudioBufferSource({ codec: "aac", quality: new Quality({ bitrate: 128_000 }) }) : null;
   if (audio) output.addAudioTrack(audio);
   await output.start();
