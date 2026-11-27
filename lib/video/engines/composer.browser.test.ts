@@ -1,13 +1,13 @@
-import { ALL_FORMATS, AudioBufferSink, BlobSource, Input } from "mediabunny";
 import { describe, expect, test } from "vitest";
 import { buildSegments } from "@/lib/video/compose-plan";
-import { encodeTimeline, reverseWindowFrames } from "@/lib/video/engines/composer";
+import { encodeTimeline, PieceSound, reverseWindowFrames, type Planes, type WriteSound } from "@/lib/video/engines/composer";
 import type { ComposeClip, EncodeJob, TimelineJob } from "@/lib/video/engines/types";
 import { probeWithMediabunny, webcodecsEngine } from "@/lib/video/engines/webcodecs";
 import { ExportCanceledError, InvalidEditError } from "@/lib/video/errors";
 import type { CropRect, FitMode, FrameEdits } from "@/lib/video/frame";
 import { renderOverlayFrame } from "@/lib/video/overlay";
 import type { Container, ImageOverlay, TextOverlay, TrimRange } from "@/lib/video/recipe";
+import { analyzeAudio } from "@/lib/video/test-utils/audio";
 import { isBlue, isGreen, isRed, isWhite, type Rgb } from "@/lib/video/test-utils/colors";
 import { makeTestClip, type TestClipOptions } from "@/lib/video/test-utils/make-clip";
 import { inspectMp4, pixelAt } from "@/lib/video/test-utils/mp4";
@@ -16,6 +16,7 @@ const W = 320;
 const H = 240;
 const NO_EDITS: FrameEdits = { rotate: 0, flipH: false, flipV: false, crop: null, fit: null };
 const PLAN = { width: W, height: H, videoBps: 500_000, audioBps: 0, steppedDown: false };
+const AUDIO_PLAN = { ...PLAN, audioBps: 128_000 };
 
 type ClipOptions = Partial<TestClipOptions> & { seconds: number };
 
@@ -32,6 +33,7 @@ interface TimelineOptions {
   reverse?: boolean;
   loop?: number;
   window?: TrimRange;
+  volume?: number;
   fadeInSec?: number;
   fadeOutSec?: number;
   text?: TextOverlay | null;
@@ -62,7 +64,7 @@ function timelineJob(clips: ComposeClip[], o: TimelineOptions = {}): EncodeJob &
       segments,
       totalSec,
       window: o.window ?? { start: 0, end: totalSec },
-      volume: 1,
+      volume: o.volume ?? 1,
       fadeInSec: o.fadeInSec ?? 0,
       fadeOutSec: o.fadeOutSec ?? 0,
       text: o.text ?? null,
@@ -76,26 +78,29 @@ async function expectPixel(out: Blob, x: number, y: number, atSec: number, is: (
   expect(is(px), `${label}${is.name} at (${x},${y}) ${atSec}s: ${px}`).toBe(true);
 }
 
-/** Root mean square of every audio sample in the file, over all channels. */
-async function audioRms(blob: Blob): Promise<number> {
-  const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
-  try {
-    const track = await input.getPrimaryAudioTrack();
-    if (!track) throw new Error("No audio track");
-    let sum = 0;
-    let count = 0;
-    for await (const { buffer } of new AudioBufferSink(track).buffers()) {
-      for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-        const data = buffer.getChannelData(ch);
-        for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
-        count += buffer.length;
-      }
-    }
-    return Math.sqrt(sum / count);
-  } finally {
-    input.dispose();
-  }
+/** A clip with a sine tone at 0.3 peak (440 Hz unless asked). */
+const toneClip = (seconds: number, o: Partial<TestClipOptions> = {}) => clip({ seconds, audio: true, ...o });
+/** 440 Hz for the first half of a 4 s clip, 880 Hz for the second. */
+const twoTones = () =>
+  toneClip(4, {
+    tones: [
+      { hz: 440, untilSec: 2 },
+      { hz: 880, untilSec: 4 },
+    ],
+  });
+
+/**
+ * Over `[fromSec, toSec)` the file's sound is a clean tone at `hz` (within 3 %): unbroken by clicks, gaps
+ * or blocks played the wrong way round (measured clean: purity 0.9999+; blocks of a reverse left forwards: 0.48).
+ */
+async function expectTone(blob: Blob, fromSec: number, toSec: number, hz: number, label = "") {
+  const { dominantHz, purity } = await analyzeAudio(blob, { fromSec, toSec });
+  const at = `${label}${fromSec}-${toSec}s: ${dominantHz.toFixed(1)} Hz, purity ${purity.toFixed(3)}, want ${hz} Hz`;
+  expect(Math.abs(dominantHz - hz), at).toBeLessThanOrEqual(hz * 0.03);
+  expect(purity, at).toBeGreaterThan(0.95);
 }
+
+const rmsOf = async (blob: Blob, fromSec: number, toSec: number) => (await analyzeAudio(blob, { fromSec, toSec })).rms;
 
 const isDark = (p: Rgb) => p.every((c) => c < 40);
 const notBlack = (p: Rgb) => Math.max(...p) > 80;
@@ -376,21 +381,160 @@ describe("encodeTimeline", () => {
     expect(ragged.durationSec).toBeLessThan(0.515);
   });
 
-  test("the audio track is silence for the window when the plan has audio", async () => {
-    const tone = await clip({ seconds: 3, audio: true });
-    expect(await audioRms(tone.file)).toBeGreaterThan(0.1); // the source is a loud tone
+  test("the window's sound is the clip's sound, in MP4 and WebM", async () => {
+    const tone = await toneClip(3);
     const plan = { ...PLAN, audioBps: 96_000 };
     const mp4 = await encodeTimeline(timelineJob([tone], { plan, window: { start: 0.5, end: 2.5 } }));
     const m = await inspectMp4(mp4);
     expect(m).toMatchObject({ videoCodec: "avc", audioCodec: "aac" });
     expect(m.audioDurationSec).toBeGreaterThan(1.9);
     expect(m.audioDurationSec).toBeLessThan(2.1);
-    expect(await audioRms(mp4)).toBeLessThan(1e-4);
+    expect(await rmsOf(mp4, 0.1, 1.9)).toBeGreaterThan(0.15); // the tone's RMS is 0.21
+    await expectTone(mp4, 0.1, 1.9, 440);
 
     const webm = await encodeTimeline(timelineJob([tone], { plan, container: "webm" }));
     expect(webm.type).toBe("video/webm");
     expect(await inspectMp4(webm)).toMatchObject({ videoCodec: "vp9", audioCodec: "opus", width: W, height: H });
-    expect(await audioRms(webm)).toBeLessThan(1e-4);
+    expect(await rmsOf(webm, 0.1, 2.9)).toBeGreaterThan(0.15);
+    await expectTone(webm, 0.1, 2.9, 440);
+  });
+
+  test("speed 2 keeps the tone's pitch", async () => {
+    const tone = await toneClip(4);
+    await expectTone(tone.file, 0.2, 3.8, 440, "source: ");
+    const fast = await encodeTimeline(timelineJob([tone], { speed: 2, plan: AUDIO_PLAN }));
+    const f = await analyzeAudio(fast);
+    expect(f.durationSec).toBeGreaterThan(1.9);
+    expect(f.durationSec).toBeLessThan(2.1);
+    await expectTone(fast, 0.1, 1.9, 440, "speed 2: ");
+
+    // The sound keeps pace with the picture: the source's second half (880 Hz) is the output's second second.
+    const paced = await encodeTimeline(timelineJob([await twoTones()], { speed: 2, plan: AUDIO_PLAN }));
+    await expectTone(paced, 0.1, 0.9, 440, "speed 2, two tones: ");
+    await expectTone(paced, 1.1, 1.9, 880, "speed 2, two tones: ");
+
+    // Slowed down too: 2 s at speed 0.5 lasts 4 s, still at 440 Hz.
+    const slow = await encodeTimeline(timelineJob([await toneClip(2)], { speed: 0.5, plan: AUDIO_PLAN }));
+    const s = await analyzeAudio(slow);
+    expect(s.durationSec).toBeGreaterThan(3.9);
+    expect(s.durationSec).toBeLessThan(4.1);
+    await expectTone(slow, 0.2, 3.8, 440, "speed 0.5: ");
+    expect(await rmsOf(slow, 3.5, 3.9)).toBeGreaterThan(0.15); // no dropout before the end
+  });
+
+  test("merge with a silent clip keeps audio and video the same length", async () => {
+    const tone = await toneClip(2);
+    const silent = await clip({ seconds: 2 });
+    const out = await encodeTimeline(timelineJob([tone, silent], { plan: AUDIO_PLAN }));
+    const m = await inspectMp4(out);
+    const a = await analyzeAudio(out);
+    expect(m.videoDurationSec).toBeCloseTo(4, 1);
+    expect(Math.abs(a.durationSec - (m.videoDurationSec ?? 0)), `audio ${a.durationSec} s, video ${m.videoDurationSec} s`).toBeLessThan(0.1);
+    expect(await rmsOf(out, 0.1, 1.9)).toBeGreaterThan(0.15);
+    expect(await rmsOf(out, 2, 4)).toBeLessThan(0.01);
+  });
+
+  test("every clip's sound is normalised to 48 kHz stereo", async () => {
+    const mono = await toneClip(2, { audioSampleRate: 44_100, audioChannels: 1 });
+    expect(await analyzeAudio(mono.file)).toMatchObject({ sampleRate: 44_100, channels: 1 });
+    const stereo = await toneClip(2, { toneHz: 880 });
+    const out = await encodeTimeline(timelineJob([mono, stereo], { plan: AUDIO_PLAN }));
+    const a = await analyzeAudio(out);
+    expect(a).toMatchObject({ sampleRate: 48_000, channels: 2 });
+    expect(a.durationSec).toBeGreaterThan(3.9);
+    expect(a.durationSec).toBeLessThan(4.1);
+    await expectTone(out, 0.2, 1.8, 440, "44.1 kHz mono clip: ");
+    await expectTone(out, 2.2, 3.8, 880, "48 kHz stereo clip: ");
+    // The mono clip plays at full level (in both channels).
+    expect(await rmsOf(out, 0.2, 1.8)).toBeGreaterThan(0.15);
+  });
+
+  test("volume 3 never clips; volume 0 is silent", async () => {
+    const tone = await toneClip(2);
+    const loud = await analyzeAudio(await encodeTimeline(timelineJob([tone], { plan: AUDIO_PLAN, volume: 3 })));
+    expect(loud.peak).toBeLessThanOrEqual(1);
+    expect(loud.rms).toBeGreaterThan(0.5); // three times the tone's 0.21
+    const muted = await analyzeAudio(await encodeTimeline(timelineJob([tone], { plan: AUDIO_PLAN, volume: 0 })));
+    expect(muted.durationSec).toBeGreaterThan(1.9);
+    expect(muted.rms).toBeLessThan(0.001);
+  });
+
+  test("fades ramp the sound", async () => {
+    const tone = await toneClip(4);
+    const out = await encodeTimeline(timelineJob([tone], { plan: AUDIO_PLAN, fadeInSec: 1, fadeOutSec: 1 }));
+    const middle = await rmsOf(out, 1.9, 2.1);
+    expect(middle).toBeGreaterThan(0.15);
+    expect(await rmsOf(out, 0, 0.1)).toBeLessThan(0.25 * middle);
+    const halfway = await rmsOf(out, 0.45, 0.55);
+    expect(halfway).toBeGreaterThan(0.35 * middle);
+    expect(halfway).toBeLessThan(0.65 * middle);
+    expect(await rmsOf(out, 3.9, 4)).toBeLessThan(0.25 * middle);
+
+    // A part fades on the whole output's time: the second half starts at full level and fades out.
+    const part = await encodeTimeline(timelineJob([tone], { plan: AUDIO_PLAN, fadeInSec: 1, fadeOutSec: 1, window: { start: 2, end: 4 } }));
+    expect(await rmsOf(part, 0, 0.1)).toBeGreaterThan(0.8 * middle);
+    expect(await rmsOf(part, 1.9, 2)).toBeLessThan(0.25 * middle);
+  });
+
+  test("reverse plays the sound backwards", async () => {
+    const tones = await twoTones();
+    await expectTone(tones.file, 0.2, 1.8, 440, "source: ");
+    await expectTone(tones.file, 2.2, 3.8, 880, "source: ");
+    const back = await encodeTimeline(timelineJob([tones], { plan: AUDIO_PLAN, reverse: true }));
+    const b = await analyzeAudio(back);
+    expect(b.durationSec).toBeGreaterThan(3.9);
+    expect(b.durationSec).toBeLessThan(4.1);
+    await expectTone(back, 0.2, 1.8, 880);
+    await expectTone(back, 2.2, 3.8, 440);
+
+    // Reversed and sped up: 2 s, still backwards and at pitch.
+    const fast = await encodeTimeline(timelineJob([tones], { plan: AUDIO_PLAN, reverse: true, speed: 2 }));
+    const f = await analyzeAudio(fast);
+    expect(f.durationSec).toBeGreaterThan(1.9);
+    expect(f.durationSec).toBeLessThan(2.1);
+    await expectTone(fast, 0.1, 0.9, 880, "speed 2: ");
+    await expectTone(fast, 1.1, 1.9, 440, "speed 2: ");
+  });
+
+  test("a window's sound starts at the window", async () => {
+    const tones = await twoTones();
+    const out = await encodeTimeline(timelineJob([tones], { plan: AUDIO_PLAN, window: { start: 2, end: 4 } }));
+    const a = await analyzeAudio(out);
+    expect(a.durationSec).toBeGreaterThan(1.9);
+    expect(a.durationSec).toBeLessThan(2.1);
+    await expectTone(out, 0.1, 1.9, 880);
+  });
+
+  test("each piece's sound fills exactly its own output samples", async () => {
+    const block = (frames: number, value = 0.5): Planes => [new Float32Array(frames).fill(value), new Float32Array(frames).fill(value)];
+    const writes: [number, number][] = [];
+    const shaped: [number, number][] = [];
+    const write: WriteSound = async (planes, first) => void writes.push([first, planes[0].length]);
+    const shape = (planes: Planes, first: number) => void shaped.push([first, planes[0].length]);
+
+    // Processed sound past the piece's end (a sample or two from rounding) is dropped, so the next piece starts on time.
+    const long = new PieceSound(48_000, 48_012, write, shape);
+    await long.push(block(5));
+    await long.push(block(10));
+    await long.push(block(3));
+    await long.finish();
+    expect(writes).toEqual([
+      [48_000, 5],
+      [48_005, 7],
+    ]);
+    expect(shaped).toEqual(writes); // volume and fade see exactly what is written, at its own time
+
+    // Sound that runs short is made up with silence, in chunks of at most 1 s.
+    writes.length = 0;
+    const short = new PieceSound(0, 120_000, write, shape);
+    await short.push(block(1_000));
+    await short.finish();
+    expect(writes).toEqual([
+      [0, 1_000],
+      [1_000, 48_000],
+      [49_000, 48_000],
+      [97_000, 23_000],
+    ]);
   });
 
   test("progress grows to 1", async () => {
@@ -424,5 +568,20 @@ describe("encodeTimeline", () => {
     const early = new AbortController();
     early.abort();
     await expect(encodeTimeline(timelineJob([moving], { signal: early.signal }))).rejects.toBeInstanceOf(ExportCanceledError);
+
+    // With sound, both loops stop.
+    const tone = await toneClip(4);
+    const withSound = new AbortController();
+    const sounding = encodeTimeline(
+      timelineJob([tone], {
+        plan: AUDIO_PLAN,
+        speed: 0.5,
+        signal: withSound.signal,
+        onProgress: (p) => {
+          if (p > 0) withSound.abort();
+        },
+      })
+    );
+    await expect(sounding).rejects.toBeInstanceOf(ExportCanceledError);
   });
 });

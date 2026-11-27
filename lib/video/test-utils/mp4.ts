@@ -28,6 +28,8 @@ export interface Mp4Inspection {
   durationSec: number;
   /** Number of video packets (frames); 0 without a video track. */
   videoFrames: number;
+  /** End of the video track's last frame, or null without a video track. */
+  videoDurationSec: number | null;
   /** End of the audio track's last sample, or null without an audio track. */
   audioDurationSec: number | null;
 }
@@ -48,6 +50,7 @@ export async function inspectMp4(blob: Blob): Promise<Mp4Inspection> {
       rotation: video?.rotation ?? 0,
       durationSec: await input.computeDuration(),
       videoFrames: video ? (await video.computePacketStats()).packetCount : 0,
+      videoDurationSec: video ? await video.computeDuration() : null,
       audioDurationSec: audio ? await audio.computeDuration() : null,
     };
   } finally {

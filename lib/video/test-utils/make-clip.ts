@@ -26,10 +26,37 @@ export interface TestClipOptions {
   keyFrameIntervalSec?: number;
   /** Frequency of the audio sine tone (default 440). */
   toneHz?: number;
+  /** Tones in time order, each playing until `untilSec` (the last one to the end). Overrides `toneHz`. */
+  tones?: { hz: number; untilSec: number }[];
+  /** Audio sample rate (default 48000). */
+  audioSampleRate?: number;
+  /** Audio channels (default 2). */
+  audioChannels?: 1 | 2;
 }
 
 const DEFAULT_FPS = 30;
 const SAMPLE_RATE = 48_000;
+const TONE_LEVEL = 0.3;
+
+/** The tone's samples from absolute sample `offset`; with `tones`, the phase runs on across each change. */
+function toneWriter(o: TestClipOptions, rate: number): (out: Float32Array, offset: number) => void {
+  const tones = o.tones;
+  if (!tones?.length) {
+    const hz = o.toneHz ?? 440;
+    return (out, offset) => {
+      for (let s = 0; s < out.length; s++) out[s] = TONE_LEVEL * Math.sin((2 * Math.PI * hz * (offset + s)) / rate);
+    };
+  }
+  let phase = 0;
+  return (out, offset) => {
+    for (let s = 0; s < out.length; s++) {
+      const t = (offset + s) / rate;
+      const hz = (tones.find((tone) => t < tone.untilSec) ?? tones[tones.length - 1]).hz;
+      out[s] = TONE_LEVEL * Math.sin(phase);
+      phase = (phase + (2 * Math.PI * hz) / rate) % (2 * Math.PI);
+    }
+  };
+}
 
 function drawPattern(ctx: OffscreenCanvasRenderingContext2D, o: TestClipOptions, frame: number, totalFrames: number): void {
   const { width: w, height: h } = o;
@@ -64,7 +91,9 @@ function drawPattern(ctx: OffscreenCanvasRenderingContext2D, o: TestClipOptions,
 /** Synthesize an H.264 (+ AAC) MP4 in the browser. Test-only. */
 export async function makeTestClip(o: TestClipOptions): Promise<File> {
   const fps = o.fps ?? DEFAULT_FPS;
-  const toneHz = o.toneHz ?? 440;
+  const rate = o.audioSampleRate ?? SAMPLE_RATE;
+  const channels = o.audioChannels ?? 2;
+  const writeTone = toneWriter(o, rate);
   const canvas = new OffscreenCanvas(o.width, o.height);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("No 2D context");
@@ -103,13 +132,11 @@ export async function makeTestClip(o: TestClipOptions): Promise<File> {
       await video.add((o.startAt ?? 0) + i / fps, 1 / fps);
     }
     if (audio) {
-      const length = Math.round(((end - second * fps) / fps) * SAMPLE_RATE);
-      const buffer = new AudioBuffer({ length, numberOfChannels: 2, sampleRate: SAMPLE_RATE });
-      const offset = second * SAMPLE_RATE;
-      for (let ch = 0; ch < 2; ch++) {
-        const data = buffer.getChannelData(ch);
-        for (let s = 0; s < length; s++) data[s] = 0.3 * Math.sin((2 * Math.PI * toneHz * (offset + s)) / SAMPLE_RATE);
-      }
+      const length = Math.round(((end - second * fps) / fps) * rate);
+      const buffer = new AudioBuffer({ length, numberOfChannels: channels, sampleRate: rate });
+      const tone = new Float32Array(length);
+      writeTone(tone, second * rate);
+      for (let ch = 0; ch < channels; ch++) buffer.copyToChannel(tone, ch);
       await audio.add(buffer);
     }
   }

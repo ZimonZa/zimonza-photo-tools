@@ -1,11 +1,14 @@
 /**
  * The fast engine for timeline recipes (merge, speed, reverse, loop, fades, text and watermark), on
  * Mediabunny's low-level API. A `CanvasSink` per clip turns, flips, crops and sizes its pictures; each is
- * drawn with the overlay and the fade onto one output canvas, which feeds a `CanvasSource`. Browser-only.
+ * drawn with the overlay and the fade onto one output canvas, which feeds a `CanvasSource`. An
+ * `AudioSampleSink` per clip feeds the sound, processed to 48 kHz stereo, into an `AudioSampleSource`
+ * alongside. Browser-only.
  */
 import {
   ALL_FORMATS,
   AudioSample,
+  AudioSampleSink,
   AudioSampleSource,
   BlobSource,
   BufferTarget,
@@ -18,7 +21,7 @@ import {
   type InputVideoTrack,
   type WrappedCanvas,
 } from "mediabunny";
-import { OUTPUT_RATE } from "@/lib/video/audio-dsp";
+import { applyFade, applyVolume, OUTPUT_RATE, Resampler, reversePlanes, TimeStretcher, toStereo } from "@/lib/video/audio-dsp";
 import type { EncodePlan } from "@/lib/video/bitrate";
 import {
   fadeGain,
@@ -49,6 +52,10 @@ const MIN_FRAME_SEC = 0.001;
 /** Slack for comparing timestamps read back from a file. */
 const EPS = 1e-6;
 const AUDIO_CHANNELS = 2;
+/** Most sound frames handed to the encoder at once (1 s), so the muxer can interleave it with the pictures. */
+const AUDIO_CHUNK_FRAMES = OUTPUT_RATE;
+/** A jump in decoded timestamps under this is rounding (e.g. millisecond timestamps), not a gap in the sound. */
+const AUDIO_GAP_SEC = 0.01;
 
 type Picture = HTMLCanvasElement | OffscreenCanvas;
 type Check = () => void;
@@ -213,25 +220,239 @@ async function playReversed(seg: Segment, r: ClipReader, paint: Paint, check: Ch
   }
 }
 
-/** Placeholder sound until the real audio loop: zeros for `seconds`, in 1 s chunks. */
-async function writeSilence(audio: AudioSampleSource, seconds: number, check: Check): Promise<void> {
-  const total = Math.round(seconds * OUTPUT_RATE);
-  for (let done = 0; done < total; done += OUTPUT_RATE) {
-    check();
-    const frames = Math.min(OUTPUT_RATE, total - done);
-    const sample = new AudioSample({
-      data: new Float32Array(frames * AUDIO_CHANNELS),
-      format: "f32-planar",
-      numberOfChannels: AUDIO_CHANNELS,
-      sampleRate: OUTPUT_RATE,
-      timestamp: done / OUTPUT_RATE,
-    });
-    try {
-      await audio.add(sample);
-    } finally {
-      sample.close();
+/** Stereo channels, one plane each. */
+export type Planes = Float32Array[];
+/** Writes 48 kHz stereo sound starting at an output sample (counted from the whole output's start). */
+export type WriteSound = (planes: Planes, firstSample: number) => Promise<void>;
+
+/** A step of the sound chain (resample, time-stretch): fed in order, flushed at the end of a piece. */
+interface SoundStage {
+  push(planes: Planes): Planes;
+  flush(): Planes;
+}
+
+/** One clip's sound: a decoder for its audio track and the file time of its source time 0. */
+interface ClipSound {
+  sink: AudioSampleSink;
+  startSec: number;
+  /** 1-based, for messages. */
+  clipNo: number;
+}
+
+const silentPlanes = (frames: number): Planes => [new Float32Array(frames), new Float32Array(frames)];
+
+/** The clip's sound decoder, or null for a clip without an audio track. A track that can't be decoded is an error, not silence. */
+async function clipSound(input: Input, clip: ComposeClip, index: number): Promise<ClipSound | null> {
+  if (!clip.info.hasAudio) return null;
+  const track = await input.getPrimaryAudioTrack();
+  if (!track) return null;
+  if (!(await track.canDecode())) throw new EngineUnsupportedError(`The fast engine can't decode the sound of clip ${index + 1}.`);
+  return { sink: new AudioSampleSink(track), startSec: clip.info.startSec, clipNo: index + 1 };
+}
+
+/** Hands sound to the encoder in chunks of at most 1 s, each stamped by its output sample within the window. */
+function soundWriter(audio: AudioSampleSource, windowStartSample: number, check: Check): WriteSound {
+  return async (planes, firstSample) => {
+    const frames = planes[0].length;
+    for (let done = 0; done < frames; done += AUDIO_CHUNK_FRAMES) {
+      check();
+      const n = Math.min(AUDIO_CHUNK_FRAMES, frames - done);
+      const data = new Float32Array(n * AUDIO_CHANNELS);
+      for (let c = 0; c < AUDIO_CHANNELS; c++) data.set(planes[c].subarray(done, done + n), c * n);
+      const sample = new AudioSample({
+        data,
+        format: "f32-planar",
+        numberOfChannels: AUDIO_CHANNELS,
+        sampleRate: OUTPUT_RATE,
+        timestamp: (firstSample + done - windowStartSample) / OUTPUT_RATE,
+      });
+      try {
+        await audio.add(sample);
+      } finally {
+        sample.close();
+      }
+    }
+  };
+}
+
+/**
+ * The sound of output samples `[first, end)`, placed from absolute output times so joins never drift:
+ * processed sound past the end is dropped and whatever is missing becomes silence. `shape` (volume and
+ * fade) runs on each block on its way out. Exported for its test.
+ */
+export class PieceSound {
+  private next: number;
+
+  constructor(
+    first: number,
+    private readonly end: number,
+    private readonly write: WriteSound,
+    private readonly shape: (planes: Planes, firstSample: number) => void
+  ) {
+    this.next = first;
+  }
+
+  async push(planes: Planes): Promise<void> {
+    const n = Math.min(planes[0].length, this.end - this.next);
+    if (n <= 0) return;
+    const cut = n < planes[0].length ? planes.map((p) => p.subarray(0, n)) : planes;
+    this.shape(cut, this.next);
+    await this.write(cut, this.next);
+    this.next += n;
+  }
+
+  /** Silence up to the end. */
+  async finish(): Promise<void> {
+    while (this.next < this.end) {
+      const n = Math.min(AUDIO_CHUNK_FRAMES, this.end - this.next);
+      await this.write(silentPlanes(n), this.next);
+      this.next += n;
     }
   }
+}
+
+/** Copies frames `[offset, offset + count)` of a decoded sample as stereo (mono doubled, extra channels dropped). */
+function stereoFrames(sample: AudioSample, offset: number, count: number): Planes {
+  const planes = Array.from({ length: Math.min(AUDIO_CHANNELS, sample.numberOfChannels) }, (_, c) => {
+    const plane = new Float32Array(count);
+    sample.copyTo(plane, { planeIndex: c, format: "f32-planar", frameOffset: offset, frameCount: count });
+    return plane;
+  });
+  return toStereo(planes);
+}
+
+/**
+ * The clip's sound over file times `[from, to)`, cut to exact frames at the source rate, as stereo blocks
+ * of our own memory. Decoded samples are placed end to end; a real gap in their timestamps, and sound
+ * missing at either end of the range, become silence, so the blocks always add up to the whole range.
+ * A decoder failure is an `EngineUnsupportedError`: real sound is never dropped quietly.
+ */
+async function* sourceSound(sound: ClipSound, from: number, to: number, check: Check): AsyncGenerator<{ planes: Planes; rate: number }> {
+  const decoded = sound.sink.samples(from, to);
+  let rate = 0;
+  let end = 0;
+  /** The next source frame (at `rate`) the range still needs. */
+  let next = 0;
+  /** Where the next decoded sample sits if it follows on from the last one. */
+  let follows: number | null = null;
+  /** Silence from `next` up to `until`, in blocks of at most 1 s. */
+  const silence = function* (until: number) {
+    while (next < until) {
+      const n = Math.min(until - next, rate);
+      next += n;
+      yield { planes: silentPlanes(n), rate };
+    }
+  };
+  try {
+    for (;;) {
+      check();
+      let result: IteratorResult<AudioSample, void>;
+      try {
+        result = await decoded.next();
+      } catch {
+        throw new EngineUnsupportedError(`The fast engine can't decode the sound of clip ${sound.clipNo}.`);
+      }
+      if (result.done) break;
+      const sample = result.value;
+      let block: Planes | null = null;
+      let pos = 0;
+      try {
+        if (rate === 0) {
+          rate = sample.sampleRate;
+          next = Math.round(from * rate);
+          end = Math.round(to * rate);
+        }
+        const stamped = Math.round(sample.timestamp * rate);
+        pos = follows === null || Math.abs(stamped - follows) >= AUDIO_GAP_SEC * rate ? stamped : follows;
+        follows = pos + sample.numberOfFrames;
+        const first = Math.max(next, pos);
+        const count = Math.min(follows, end) - first;
+        if (count > 0) block = stereoFrames(sample, first - pos, count);
+      } finally {
+        sample.close();
+      }
+      yield* silence(Math.min(pos, end));
+      if (block) {
+        next += block[0].length;
+        yield { planes: block, rate };
+      }
+      if (next >= end) break;
+    }
+    if (rate > 0) yield* silence(end);
+  } finally {
+    await decoded.return();
+  }
+}
+
+/** Pushes planes through the stages from `from` on. */
+function runStages(stages: SoundStage[], planes: Planes, from = 0): Planes {
+  for (let i = from; i < stages.length; i++) planes = stages[i].push(planes);
+  return planes;
+}
+
+/** Flushes each stage in turn, passing its tail through the later ones. */
+function flushStages(stages: SoundStage[]): Planes[] {
+  return stages.map((stage, i) => runStages(stages, stage.flush(), i + 1));
+}
+
+/** Forward: each decoded block streams through resample (to 48 kHz) and time-stretch (speed ≠ 1, pitch kept). */
+async function soundForward(sound: ClipSound, seg: Segment, out: PieceSound, check: Check): Promise<void> {
+  let stages: SoundStage[] | null = null;
+  for await (const { planes, rate } of sourceSound(sound, sound.startSec + seg.srcStart, sound.startSec + seg.srcEnd, check)) {
+    stages ??= [
+      ...(rate !== OUTPUT_RATE ? [new Resampler(rate, OUTPUT_RATE, AUDIO_CHANNELS)] : []),
+      ...(seg.speed !== 1 ? [new TimeStretcher(seg.speed, AUDIO_CHANNELS)] : []),
+    ];
+    await out.push(runStages(stages, planes));
+  }
+  for (const tail of flushStages(stages ?? [])) await out.push(tail);
+}
+
+/**
+ * Reverse: the piece's whole source range is decoded and resampled to 48 kHz first (reverse is capped
+ * upstream at `EDIT_LIMITS.reverseMaxSec` of source), then played from its last block, each block
+ * backwards, through the time-stretch. Each block is let go once played.
+ */
+async function soundReversed(sound: ClipSound, seg: Segment, out: PieceSound, check: Check): Promise<void> {
+  const blocks: Planes[] = [];
+  let resampler: Resampler | null | undefined;
+  for await (const { planes, rate } of sourceSound(sound, sound.startSec + seg.srcStart, sound.startSec + seg.srcEnd, check)) {
+    if (resampler === undefined) resampler = rate !== OUTPUT_RATE ? new Resampler(rate, OUTPUT_RATE, AUDIO_CHANNELS) : null;
+    blocks.push(resampler ? resampler.push(planes) : planes);
+  }
+  if (resampler) blocks.push(resampler.flush());
+  const stretch: SoundStage[] = seg.speed !== 1 ? [new TimeStretcher(seg.speed, AUDIO_CHANNELS)] : [];
+  for (let block = blocks.pop(); block; block = blocks.pop()) await out.push(runStages(stretch, reversePlanes(block)));
+  for (const tail of flushStages(stretch)) await out.push(tail);
+}
+
+/**
+ * The window's sound, piece by piece: each clip's own sound (silence for a clip without any) through the
+ * chain, then the volume and the fade on whole-output time. Every piece fills exactly its own output
+ * samples, so the sound lasts exactly as long as the window.
+ */
+async function writeSound(audio: AudioSampleSource, segments: Segment[], sounds: Map<number, ClipSound>, timeline: TimelineJob, check: Check) {
+  const { window, volume, totalSec, fadeInSec, fadeOutSec } = timeline;
+  const sample = (sec: number) => Math.round(sec * OUTPUT_RATE);
+  const write = soundWriter(audio, sample(window.start), check);
+  const fading = fadeInSec > 0 || fadeOutSec > 0;
+  const gainAt = (outSec: number) => fadeGain(outSec, totalSec, fadeInSec, fadeOutSec);
+  const shape = (planes: Planes, firstSample: number) => {
+    applyVolume(planes, volume);
+    if (fading) applyFade(planes, firstSample / OUTPUT_RATE, OUTPUT_RATE, gainAt);
+  };
+  let at = sample(window.start);
+  for (const seg of segments) {
+    // A sliver the window cut off before this piece is silence.
+    await new PieceSound(at, sample(seg.outStart), write, shape).finish();
+    const out = new PieceSound(Math.max(at, sample(seg.outStart)), sample(seg.outEnd), write, shape);
+    // At volume 0 there is nothing to decode.
+    const sound = volume > 0 ? sounds.get(seg.clip) : undefined;
+    if (sound) await (seg.reverse ? soundReversed : soundForward)(sound, seg, out, check);
+    await out.finish();
+    at = Math.max(at, sample(seg.outEnd));
+  }
+  await new PieceSound(at, sample(window.end), write, shape).finish();
 }
 
 /**
@@ -260,8 +481,10 @@ async function runTogether(loops: ((check: Check) => Promise<void>)[], checkAbor
 /**
  * Encodes the timeline's window: its segments in order, each clip through its own sink, with the
  * overlay on every frame and the fade over everything. Speed 1 keeps each clip's frame timing; other
- * speeds and reverse output 30 fps. When the plan has audio, the sound is silence for now.
- * Rejects with `ExportCanceledError` on abort and `InvalidEditError` for an unreadable watermark.
+ * speeds and reverse output 30 fps. When the plan has audio, each clip's sound (silence for a clip
+ * without any) follows the same pieces at 48 kHz stereo, written alongside the pictures.
+ * Rejects with `ExportCanceledError` on abort, `InvalidEditError` for an unreadable watermark and
+ * `EngineUnsupportedError` for a clip whose picture or sound can't be decoded.
  */
 export async function encodeTimeline(job: EncodeJob & { timeline: TimelineJob }): Promise<Blob> {
   const { plan, edits, container, signal, onProgress, timeline } = job;
@@ -309,6 +532,7 @@ export async function encodeTimeline(job: EncodeJob & { timeline: TimelineJob })
   const inputs: Input[] = [];
   try {
     const readers = new Map<number, ClipReader>();
+    const sounds = new Map<number, ClipSound>();
     let blur: ReturnType<typeof createBlurFitter> | null = null;
     const blurFitter = () => (blur ??= createBlurFitter(plan));
     for (const i of Array.from(new Set(segments.map((s) => s.clip)))) {
@@ -321,6 +545,8 @@ export async function encodeTimeline(job: EncodeJob & { timeline: TimelineJob })
       }
       const reversed = segments.some((s) => s.clip === i && s.reverse);
       readers.set(i, await clipReader(track, clip, edits, plan, reversed, ctx, blurFitter));
+      const sound = audio ? await clipSound(input, clip, i) : null;
+      if (sound) sounds.set(i, sound);
       checkAbort();
     }
     await output.start();
@@ -357,7 +583,7 @@ export async function encodeTimeline(job: EncodeJob & { timeline: TimelineJob })
       }
     };
     await runTogether(
-      audio ? [writeVideo, (check) => writeSilence(audio, windowSec, check)] : [writeVideo],
+      audio ? [writeVideo, (check) => writeSound(audio, segments, sounds, timeline, check)] : [writeVideo],
       checkAbort,
       () => void output.cancel()
     );
