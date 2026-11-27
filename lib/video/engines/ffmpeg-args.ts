@@ -1,5 +1,6 @@
 import type { EncodePlan } from "@/lib/video/bitrate";
-import type { VideoInfo } from "@/lib/video/engines/types";
+import { atempoChain, needsResample, OUTPUT_FPS, windowSegments, type Segment } from "@/lib/video/compose-plan";
+import type { ComposeClip, SupportCheck, TimelineJob, VideoInfo } from "@/lib/video/engines/types";
 import type { FrameEdits } from "@/lib/video/frame";
 import { displaySize, toEven, type Rotation, type Size } from "@/lib/video/geometry";
 import type { Container, TrimRange } from "@/lib/video/recipe";
@@ -7,6 +8,11 @@ import type { Container, TrimRange } from "@/lib/video/recipe";
 /** Seconds as ffmpeg wants them: up to millisecond precision, no trailing zeros. */
 function secs(n: number): string {
   return Number(n.toFixed(3)).toString();
+}
+
+/** A factor (speed, volume) without floating-point noise. */
+function num(n: number): string {
+  return Number(n.toFixed(6)).toString();
 }
 
 /** Video filter for the edits, in the order rotate, flip H, flip V, crop, then resize or fit into `out`. */
@@ -46,29 +52,11 @@ export function buildVideoFilter(edits: FrameEdits, out: Size): { complex: boole
   return { complex: false, graph: steps.join(",") };
 }
 
-/** ffmpeg command for one encode pass. ffmpeg auto-rotates, so edits apply to the picture as the user sees it. */
-export function buildFfmpegArgs(a: {
-  inPath: string;
-  outPath: string;
-  trim: TrimRange | null;
-  plan: EncodePlan;
-  edits: FrameEdits;
-  container: Container;
-}): string[] {
-  const { plan, trim } = a;
+/** Codec, bitrate, sound and faststart arguments for the plan; shared by the plain and timeline commands. */
+function encoderArgs(plan: EncodePlan, container: Container): string[] {
   const withAudio = plan.audioBps > 0;
-  const webm = a.container === "webm";
-  const filter = buildVideoFilter(a.edits, { width: plan.width, height: plan.height });
+  const webm = container === "webm";
   return [
-    "-hide_banner",
-    ...(trim ? ["-ss", secs(trim.start)] : []),
-    "-i", a.inPath,
-    ...(trim ? ["-t", secs(trim.end - trim.start)] : []),
-    ...(filter.complex ? ["-filter_complex", filter.graph, "-map", "[v]"] : ["-map", "0:v:0"]),
-    ...(withAudio ? ["-map", "0:a:0?"] : []),
-    // Keep each frame's original timing — phone clips are often variable frame rate.
-    "-fps_mode", "passthrough",
-    ...(filter.complex ? [] : ["-vf", filter.graph]),
     // The self-hosted single-thread core's libvpx-vp9 crashes ("memory access out of bounds") on
     // inter-predicted frames and with -deadline realtime at -cpu-used 5+, and its libopus crashes above
     // compression level 3. So: all-intra VP9 (-g 1) and a low Opus complexity. Drop both workarounds
@@ -81,6 +69,181 @@ export function buildFfmpegArgs(a: {
     "-bufsize", String(plan.videoBps * 2),
     ...(withAudio ? [...(webm ? ["-c:a", "libopus", "-compression_level", "3"] : ["-c:a", "aac"]), "-b:a", String(plan.audioBps), "-ac", "2"] : ["-an"]),
     ...(webm ? [] : ["-movflags", "+faststart"]),
+  ];
+}
+
+/** ffmpeg command for one encode pass. ffmpeg auto-rotates, so edits apply to the picture as the user sees it. */
+export function buildFfmpegArgs(a: {
+  inPath: string;
+  outPath: string;
+  trim: TrimRange | null;
+  plan: EncodePlan;
+  edits: FrameEdits;
+  container: Container;
+}): string[] {
+  const { plan, trim } = a;
+  const withAudio = plan.audioBps > 0;
+  const filter = buildVideoFilter(a.edits, { width: plan.width, height: plan.height });
+  return [
+    "-hide_banner",
+    ...(trim ? ["-ss", secs(trim.start)] : []),
+    "-i", a.inPath,
+    ...(trim ? ["-t", secs(trim.end - trim.start)] : []),
+    ...(filter.complex ? ["-filter_complex", filter.graph, "-map", "[v]"] : ["-map", "0:v:0"]),
+    ...(withAudio ? ["-map", "0:a:0?"] : []),
+    // Keep each frame's original timing — phone clips are often variable frame rate.
+    "-fps_mode", "passthrough",
+    ...(filter.complex ? [] : ["-vf", filter.graph]),
+    ...encoderArgs(plan, a.container),
+    "-y", a.outPath,
+  ];
+}
+
+/** Most pieces (windowed segments) one backup timeline encode joins: each is its own input and decoder. */
+export const BACKUP_MAX_PIECES = 12;
+/** Most bytes of output-size frames the backup engine's `reverse` filters may hold at once. */
+export const BACKUP_REVERSE_BYTES = 600_000_000;
+/** The user's turn and flips, which apply to every clip of a timeline. */
+type Turn = Pick<FrameEdits, "rotate" | "flipH" | "flipV">;
+/** Bytes of one yuv420p frame per pixel. */
+const YUV420_BYTES_PER_PIXEL = 1.5;
+/** Output sound: 48 kHz stereo, as the fast engine writes it. */
+const SOUND_RATE = 48000;
+const NORMALISE_SOUND = `aresample=${SOUND_RATE},aformat=channel_layouts=stereo:sample_fmts=fltp`;
+/** Peak the limiter allows after a volume boost (the fast engine soft-limits too). */
+const LIMIT = 0.97;
+
+/**
+ * Whether the backup engine can run this timeline's window: at most `BACKUP_MAX_PIECES` pieces, and
+ * reversed pieces whose output-size frames fit `BACKUP_REVERSE_BYTES` (a smaller size may).
+ */
+export function backupTimelineCheck(plan: EncodePlan, timeline: TimelineJob): SupportCheck {
+  const pieces = windowSegments(timeline.segments, timeline.window);
+  if (pieces.length > BACKUP_MAX_PIECES) {
+    return { ok: false, reason: "The backup engine can join up to 12 pieces. Use fewer clips or loops." };
+  }
+  const frameBytes = plan.width * plan.height * YUV420_BYTES_PER_PIXEL;
+  const reverseBytes = pieces
+    .filter((p) => p.reverse)
+    .reduce((sum, p) => sum + (p.outEnd - p.outStart) * OUTPUT_FPS * frameBytes, 0);
+  if (reverseBytes > BACKUP_REVERSE_BYTES) {
+    return { ok: false, reason: "This reverse is too long for the backup engine at this size.", smallerMayWork: true };
+  }
+  return { ok: true };
+}
+
+/**
+ * The piece's picture as `[v{k}]`: turned, flipped, cropped and fitted (`buildVideoFilter`), then for
+ * speed ≠ 1 or reverse re-timed to 30 fps, and reversed last, so `reverse` holds exactly the output's
+ * frames at the output size (what `backupTimelineCheck` counts).
+ */
+function pieceVideo(k: number, seg: Segment, clip: ComposeClip, turn: Turn, out: Size): string {
+  const tail = [
+    ...(seg.speed !== 1 ? [`setpts=PTS/${num(seg.speed)}`] : []),
+    ...(needsResample(seg) ? [`fps=${OUTPUT_FPS}`] : []),
+    ...(seg.reverse ? ["reverse"] : []),
+  ];
+  const filter = buildVideoFilter({ ...turn, crop: clip.crop, fit: clip.fit }, out);
+  const end = `${tail.map((f) => `,${f}`).join("")}[v${k}]`;
+  if (!filter.complex) return `[${k}:v]${filter.graph}${end}`;
+  // The blur graph reads [0:v] and ends at [v]: read this piece's input and make its labels its own.
+  const graph = filter.graph
+    .replace(/\[([a-z]+)\]/g, `[p${k}$1]`)
+    .replace("[0:v]", `[${k}:v]`)
+    .replace(/\[p\d+v\]$/, "");
+  return graph + end;
+}
+
+/**
+ * The piece's sound as `[a{k}]`, exactly as long as the piece plays: backwards for reverse, the speed
+ * with pitch kept (`atempo`), 48 kHz stereo. Silence for a clip without sound.
+ */
+function pieceSound(k: number, seg: Segment, clip: ComposeClip): string {
+  const length = secs(seg.outEnd - seg.outStart);
+  if (!clip.info.hasAudio) return `anullsrc=r=${SOUND_RATE}:cl=stereo,atrim=duration=${length}[a${k}]`;
+  const steps = [
+    ...(seg.reverse ? ["areverse"] : []),
+    ...atempoChain(seg.speed).map((f) => `atempo=${num(f)}`),
+    NORMALISE_SOUND,
+    `atrim=duration=${length}`,
+    `apad=whole_dur=${length}`,
+  ];
+  return `[${k}:a]${steps.join(",")}[a${k}]`;
+}
+
+/**
+ * Fade filters for the window, on whole-output time: fade-in from output 0, fade-out to `totalSec`,
+ * each only when it reaches into the window. ffmpeg's fades can't start before a stream's 0, so a window
+ * that doesn't start at 0 is moved to its whole-output time around them, and back.
+ */
+function fades(timeline: TimelineJob, kind: "fade" | "afade", setpts: "setpts" | "asetpts"): string[] {
+  const { window, totalSec, fadeInSec, fadeOutSec } = timeline;
+  const out: string[] = [];
+  if (fadeInSec > 0 && window.start < fadeInSec) out.push(`${kind}=t=in:st=0:d=${secs(fadeInSec)}`);
+  if (fadeOutSec > 0 && window.end > totalSec - fadeOutSec) {
+    out.push(`${kind}=t=out:st=${secs(totalSec - fadeOutSec)}:d=${secs(fadeOutSec)}`);
+  }
+  if (out.length === 0 || window.start === 0) return out;
+  const shift = secs(window.start);
+  return [`${setpts}=PTS+${shift}/TB`, ...out, `${setpts}=PTS-${shift}/TB`];
+}
+
+/**
+ * ffmpeg command for a timeline's window. Each windowed segment is its own input, seeked with `-ss`/`-t`
+ * (clip-relative, as ffmpeg's `-ss` is relative to the file's start time), so several inputs may read the
+ * same file. `inPaths[i]` is clip i. Every piece is fitted to the plan size and re-timed, the pieces are
+ * joined with `concat`, then the overlay (input `overlayPath`, one picture the size of the output), the
+ * fades, and the volume (limited above 1). `edits` gives the user's turn and flips, which apply to every
+ * clip; each clip's crop and fit come from the timeline. With `plan.audioBps` 0 there is no sound at all.
+ */
+export function buildTimelineArgs(a: {
+  inPaths: string[];
+  overlayPath: string | null;
+  outPath: string;
+  timeline: TimelineJob;
+  plan: EncodePlan;
+  edits: Turn;
+  container: Container;
+}): string[] {
+  const { timeline, plan } = a;
+  const pieces = windowSegments(timeline.segments, timeline.window);
+  if (pieces.length === 0) throw new Error("The timeline has no video in this window.");
+  const withAudio = plan.audioBps > 0;
+  const size = { width: plan.width, height: plan.height };
+  // Only the turn and flips: a full `FrameEdits` carries clip 1's crop and fit, not every clip's.
+  const turn: Turn = { rotate: a.edits.rotate, flipH: a.edits.flipH, flipV: a.edits.flipV };
+
+  const graph: string[] = [];
+  pieces.forEach((seg, k) => {
+    const clip = timeline.clips[seg.clip];
+    graph.push(pieceVideo(k, seg, clip, turn, size));
+    if (withAudio) graph.push(pieceSound(k, seg, clip));
+  });
+
+  // The overlay picture is the input after the pieces; `overlay` repeats it on every frame.
+  const video = [...(a.overlayPath ? ["overlay=0:0"] : []), ...fades(timeline, "fade", "setpts")];
+  const sound = [
+    ...(timeline.volume !== 1 ? [`volume=${num(timeline.volume)}`] : []),
+    // Alimiter's own auto level would lift the limited peaks back to full scale.
+    ...(timeline.volume > 1 ? [`alimiter=limit=${LIMIT}:level=0`] : []),
+    ...fades(timeline, "afade", "asetpts"),
+  ];
+  const joined = pieces.map((_, k) => `[v${k}]${withAudio ? `[a${k}]` : ""}`).join("");
+  const outs = (video.length ? "[cv]" : "[vout]") + (withAudio ? (sound.length ? "[ca]" : "[aout]") : "");
+  graph.push(`${joined}concat=n=${pieces.length}:v=1:a=${withAudio ? 1 : 0}${outs}`);
+  if (video.length) graph.push(`[cv]${a.overlayPath ? `[${pieces.length}:v]` : ""}${video.join(",")}[vout]`);
+  if (withAudio && sound.length) graph.push(`[ca]${sound.join(",")}[aout]`);
+
+  return [
+    "-hide_banner",
+    ...pieces.flatMap((seg) => ["-ss", secs(seg.srcStart), "-t", secs(seg.srcEnd - seg.srcStart), "-i", a.inPaths[seg.clip]]),
+    ...(a.overlayPath ? ["-i", a.overlayPath] : []),
+    "-filter_complex", graph.join(";"),
+    "-map", "[vout]",
+    ...(withAudio ? ["-map", "[aout]"] : []),
+    // Normal-speed pieces keep each frame's own timing; re-timed ones are already 30 fps.
+    "-fps_mode", "passthrough",
+    ...encoderArgs(plan, a.container),
     "-y", a.outPath,
   ];
 }

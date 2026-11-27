@@ -67,6 +67,8 @@ export interface ProbeOptions {
   onFallback?(reason: string): void;
   /** Only the fast reader: reject with `EngineUnsupportedError` instead of downloading ffmpeg's. */
   fastOnly?: boolean;
+  /** Stops ffmpeg's reader (it rejects with `ExportCanceledError`); the fast reader is quick and ignores it. */
+  signal?: AbortSignal;
 }
 
 export interface ExportDeps {
@@ -79,16 +81,16 @@ export interface ExportDeps {
 /** Probe with the fast reader; when it can't read the file, say why and use ffmpeg's (unless `fastOnly`). */
 export function createProbe(
   fast: (file: File) => Promise<VideoInfo>,
-  full: (file: File, onEngineDownload?: DownloadListener) => Promise<VideoInfo>
+  full: (file: File, onEngineDownload?: DownloadListener, signal?: AbortSignal) => Promise<VideoInfo>
 ): ExportDeps["probe"] {
-  return async (file, { onEngineDownload, onFallback, fastOnly = false } = {}) => {
+  return async (file, { onEngineDownload, onFallback, fastOnly = false, signal } = {}) => {
     try {
       return await fast(file);
     } catch (e) {
       const reason = `Fast engine can't read this file: ${e instanceof Error ? e.message : String(e)}`;
       if (fastOnly) throw new EngineUnsupportedError(reason);
       onFallback?.(reason);
-      return full(file, onEngineDownload);
+      return full(file, onEngineDownload, signal);
     }
   };
 }

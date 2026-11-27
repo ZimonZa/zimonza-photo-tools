@@ -68,8 +68,11 @@ export interface SeekRequest {
 }
 
 export interface VideoStoreDeps {
-  /** Read the file's details; says when it falls back to ffmpeg's reader and how that one's download goes. */
-  probe(file: File, onStatus: (s: ProbeStatus) => void): Promise<VideoInfo>;
+  /**
+   * Read the file's details; says when it falls back to ffmpeg's reader and how that one's download goes.
+   * `signal` aborts when the clip is closed or replaced, so ffmpeg's reader stops.
+   */
+  probe(file: File, onStatus: (s: ProbeStatus) => void, signal: AbortSignal): Promise<VideoInfo>;
   canPlay(file: File): Promise<boolean>;
   makeProxy(file: File, info: VideoInfo, signal: AbortSignal): Promise<Blob | null>;
   exportVideo(recipe: EditRecipe, options: ExportOptions): Promise<ExportResult>;
@@ -141,8 +144,9 @@ export interface VideoState {
 
 /** Real engines; export.ts pulls in the encoders, so it is only imported when an export or sample runs. */
 export const defaultDeps: VideoStoreDeps = {
-  probe: async (file, onStatus) =>
+  probe: async (file, onStatus, signal) =>
     (await import("@/lib/video/export")).probeVideo(file, {
+      signal,
       onFallback: (reason) => onStatus({ phase: "probe-fallback", reason }),
       onEngineDownload: (loadedBytes, totalBytes) => onStatus({ phase: "loading-engine", engine: "ffmpeg", loadedBytes, totalBytes }),
     }),
@@ -177,6 +181,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
   let sampleAbort: AbortController | null = null;
   let sampleRun = 0;
   let loadRun = 0;
+  let probeAbort: AbortController | null = null;
   let proxyAbort: AbortController | null = null;
   let exportAbort: AbortController | null = null;
   let exportRun = 0;
@@ -261,6 +266,8 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       fallbackResolve = null;
       exportAbort?.abort();
       exportAbort = null;
+      probeAbort?.abort();
+      probeAbort = null;
       proxyAbort?.abort();
       proxyAbort = null;
       stopSample();
@@ -298,18 +305,24 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
           load: { kind: "probing", file, statusText: null },
           quality: initialQuality(get().quality.enabled, get().quality.mode),
         });
-        // A probe can't be stopped; one that was superseded (Cancel, another file) still reports, unheard.
+        // A superseded probe (Cancel, another file) is aborted; until it stops it may still report, unheard.
         const onStatus = (status: ProbeStatus) => {
           if (run === loadRun) set({ load: { kind: "probing", file, statusText: describeStudioStatus(status) } });
         };
+        const probing = new AbortController();
+        probeAbort = probing;
         let info: VideoInfo;
         try {
-          info = await deps.probe(file, onStatus);
+          info = await deps.probe(file, onStatus, probing.signal);
         } catch (e) {
-          if (run === loadRun) set({ load: { kind: "error", file, message: describeProbeError(e) } });
+          if (run === loadRun) {
+            probeAbort = null;
+            set({ load: { kind: "error", file, message: describeProbeError(e) } });
+          }
           return;
         }
         if (run !== loadRun) return;
+        probeAbort = null;
 
         let previewUrl: string | null = null;
         let proxy = false;

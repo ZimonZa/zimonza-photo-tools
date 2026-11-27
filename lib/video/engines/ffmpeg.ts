@@ -1,13 +1,23 @@
 import type { FFFSType, FFmpeg, LogEventCallback } from "@ffmpeg/ffmpeg";
-import { buildFfmpegArgs, ffmpegAssetUrls, parseFfmpegProbe, parseFfmpegTime } from "@/lib/video/engines/ffmpeg-args";
+import type { EncodePlan } from "@/lib/video/bitrate";
+import {
+  backupTimelineCheck,
+  buildFfmpegArgs,
+  buildTimelineArgs,
+  ffmpegAssetUrls,
+  parseFfmpegProbe,
+  parseFfmpegTime,
+} from "@/lib/video/engines/ffmpeg-args";
 import { createJobQueue } from "@/lib/video/engines/job-queue";
-import type { EncodeJob, VideoEngine, VideoInfo } from "@/lib/video/engines/types";
+import type { EncodeJob, TimelineJob, VideoEngine, VideoInfo } from "@/lib/video/engines/types";
 import { EngineUnsupportedError, ExportCanceledError } from "@/lib/video/errors";
+import { renderOverlayFrame } from "@/lib/video/overlay";
 
 type DownloadListener = (loaded: number, total: number | null) => void;
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const MOUNT = "/in";
+const OVERLAY = "/overlay.png";
 /** How much of ffmpeg's log to keep for error messages. */
 const LOG_TAIL_LINES = 20;
 
@@ -103,50 +113,119 @@ function extension(name: string): string {
   return dot > 0 ? name.slice(dot).toLowerCase() : "";
 }
 
-/** Expose the file to ffmpeg without copying it into wasm memory (WORKERFS). */
-async function withInput<T>(ffmpeg: FFmpeg, file: File, run: (path: string) => Promise<T>): Promise<T> {
-  const name = `input${extension(file.name)}`;
+/** Expose the named files to ffmpeg in one mount, without copying them into wasm memory (WORKERFS). */
+async function withMount<T>(ffmpeg: FFmpeg, blobs: { name: string; data: File }[], run: () => Promise<T>): Promise<T> {
   await ffmpeg.createDir(MOUNT).catch(() => {});
-  await ffmpeg.mount("WORKERFS" as FFFSType, { blobs: [{ name, data: file }] }, MOUNT);
+  await ffmpeg.mount("WORKERFS" as FFFSType, { blobs }, MOUNT);
   try {
-    return await run(`${MOUNT}/${name}`);
+    return await run();
   } finally {
     await ffmpeg.unmount(MOUNT).catch(() => {});
   }
 }
 
-/** Probe any container ffmpeg understands (AVI, WMV, FLV…). Waits for any other ffmpeg job to finish. */
-export async function probeWithFfmpeg(file: File, onEngineDownload?: DownloadListener): Promise<VideoInfo> {
-  await loadWasm(onEngineDownload);
-  return exclusive(() => probe(file));
+/** Expose the file to ffmpeg without copying it into wasm memory (WORKERFS). */
+async function withInput<T>(ffmpeg: FFmpeg, file: File, run: (path: string) => Promise<T>): Promise<T> {
+  const name = `input${extension(file.name)}`;
+  return withMount(ffmpeg, [{ name, data: file }], () => run(`${MOUNT}/${name}`));
 }
 
-async function probe(file: File): Promise<VideoInfo> {
+/** Every clip in one mount, as `input{i}{ext}`; `run` gets their paths in clip order. */
+async function withInputs<T>(ffmpeg: FFmpeg, files: File[], run: (paths: string[]) => Promise<T>): Promise<T> {
+  const names = files.map((file, i) => `input${i}${extension(file.name)}`);
+  return withMount(
+    ffmpeg,
+    files.map((data, i) => ({ name: names[i], data })),
+    () => run(names.map((name) => `${MOUNT}/${name}`))
+  );
+}
+
+/**
+ * Probe any container ffmpeg understands (AVI, WMV, FLV…). Waits for any other ffmpeg job to finish.
+ * Rejects with `ExportCanceledError` when `signal` aborts: at once while it waits, and by terminating
+ * the instance while it runs, so the next job never waits for a probe nobody needs.
+ */
+export async function probeWithFfmpeg(file: File, onEngineDownload?: DownloadListener, signal?: AbortSignal): Promise<VideoInfo> {
+  if (signal?.aborted) throw new ExportCanceledError();
+  await loadWasm(onEngineDownload);
+  return exclusive(() => probe(file, signal), signal);
+}
+
+async function probe(file: File, signal?: AbortSignal): Promise<VideoInfo> {
   const ffmpeg = await getFFmpeg();
+  if (signal?.aborted) throw new ExportCanceledError();
   usedInstances.add(ffmpeg);
   const logs: string[] = [];
   const onLog: LogEventCallback = ({ message }) => logs.push(message);
+  let terminated = false;
+  const discardInstance = () => {
+    terminated = true;
+    instance = null;
+    ffmpeg.terminate();
+  };
   ffmpeg.on("log", onLog);
+  signal?.addEventListener("abort", discardInstance, { once: true });
   try {
     // `-i` alone exits non-zero (no output given) after printing the stream info we need.
     await withInput(ffmpeg, file, (path) => ffmpeg.exec(["-hide_banner", "-i", path]));
+  } catch (e) {
+    if (terminated) throw new ExportCanceledError();
+    throw e;
   } finally {
-    ffmpeg.off("log", onLog);
+    signal?.removeEventListener("abort", discardInstance);
+    if (!terminated) ffmpeg.off("log", onLog);
   }
+  // An abort during the unmount still ends the instance; the log is complete, but nobody wants it.
+  if (terminated) throw new ExportCanceledError();
   const parsed = parseFfmpegProbe(logs.join("\n"));
   if (!parsed) throw new EngineUnsupportedError("No video stream found in this file.");
   return { ...parsed, readableByMediabunny: false };
 }
 
-/** Encode once any other ffmpeg job has finished; aborting while it waits cancels it at once. */
-async function encode(job: EncodeJob): Promise<Blob> {
-  if (job.signal.aborted) throw new ExportCanceledError();
-  await loadWasm(job.onEngineDownload);
-  return exclusive(() => encodeNow(job), job.signal);
+/** The timeline's text and watermark as PNG bytes the size of the output, or null when there are none. */
+async function overlayPng(timeline: TimelineJob, plan: EncodePlan): Promise<Uint8Array | null> {
+  const canvas = await renderOverlayFrame(timeline.text, timeline.watermark, plan);
+  if (!canvas) return null;
+  const png = await canvas.convertToBlob({ type: "image/png" });
+  return new Uint8Array(await png.arrayBuffer());
 }
 
-async function encodeNow(job: EncodeJob): Promise<Blob> {
-  const { file, info, trim, plan, edits, container, signal, onProgress } = job;
+/**
+ * Encode once any other ffmpeg job has finished; aborting while it waits cancels it at once. A
+ * timeline's overlay is drawn first, so an unreadable watermark rejects (`InvalidEditError`) at once.
+ */
+async function encode(job: EncodeJob): Promise<Blob> {
+  if (job.signal.aborted) throw new ExportCanceledError();
+  const overlay = job.timeline ? await overlayPng(job.timeline, job.plan) : null;
+  if (job.signal.aborted) throw new ExportCanceledError();
+  await loadWasm(job.onEngineDownload);
+  return exclusive(() => encodeNow(job, overlay), job.signal);
+}
+
+/** One command: the plain recipe on `job.file`, or the timeline's window over every clip (and the overlay). */
+function runCommand(ffmpeg: FFmpeg, job: EncodeJob, overlay: Uint8Array | null, outPath: string): Promise<number> {
+  const { file, trim, plan, edits, container, timeline } = job;
+  if (!timeline) {
+    return withInput(ffmpeg, file, (inPath) => ffmpeg.exec(buildFfmpegArgs({ inPath, outPath, trim, plan, edits, container })));
+  }
+  return withInputs(
+    ffmpeg,
+    timeline.clips.map((c) => c.file),
+    async (inPaths) => {
+      // The one overlay picture is small, so it is written into wasm memory rather than mounted.
+      if (overlay) await ffmpeg.writeFile(OVERLAY, overlay);
+      try {
+        const overlayPath = overlay ? OVERLAY : null;
+        return await ffmpeg.exec(buildTimelineArgs({ inPaths, overlayPath, outPath, timeline, plan, edits, container }));
+      } finally {
+        if (overlay) await ffmpeg.deleteFile(OVERLAY).catch(() => {});
+      }
+    }
+  );
+}
+
+async function encodeNow(job: EncodeJob, overlay: Uint8Array | null): Promise<Blob> {
+  const { info, trim, container, signal, onProgress, timeline } = job;
   const OUT = container === "webm" ? "/out.webm" : "/out.mp4";
   if (signal.aborted) throw new ExportCanceledError();
   // Workaround: the self-hosted core's libvpx-vp9 can crash ("memory access out of bounds") in a heap
@@ -165,7 +244,7 @@ async function encodeNow(job: EncodeJob): Promise<Blob> {
   if (signal.aborted) throw new ExportCanceledError();
   usedInstances.add(ffmpeg);
 
-  const duration = trim ? trim.end - trim.start : info.durationSec;
+  const duration = timeline ? timeline.window.end - timeline.window.start : trim ? trim.end - trim.start : info.durationSec;
   const tail: string[] = [];
   const onLog: LogEventCallback = ({ message }) => {
     tail.push(message);
@@ -185,9 +264,7 @@ async function encodeNow(job: EncodeJob): Promise<Blob> {
   ffmpeg.on("log", onLog);
   signal.addEventListener("abort", discardInstance, { once: true });
   try {
-    const code = await withInput(ffmpeg, file, (inPath) =>
-      ffmpeg.exec(buildFfmpegArgs({ inPath, outPath: OUT, trim, plan, edits, container }))
-    );
+    const code = await runCommand(ffmpeg, job, overlay, OUT);
     if (code !== 0) {
       cleanFailure = true;
       throw new Error(`The backup engine failed (exit code ${code}):\n${tail.join("\n")}`);
@@ -213,8 +290,9 @@ async function encodeNow(job: EncodeJob): Promise<Blob> {
 
 export const ffmpegEngine: VideoEngine = {
   id: "ffmpeg",
-  async precheck() {
-    return { ok: true };
+  /** Any input ffmpeg reads; a timeline only within the backup engine's piece and reverse limits. */
+  async precheck(_info, plan, _container, timeline) {
+    return timeline ? backupTimelineCheck(plan, timeline) : { ok: true };
   },
   encode,
 };

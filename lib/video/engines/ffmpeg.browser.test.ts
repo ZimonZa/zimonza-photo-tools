@@ -1,9 +1,12 @@
 import { describe, expect, test } from "vitest";
+import { buildSegments } from "@/lib/video/compose-plan";
 import { ffmpegEngine, probeWithFfmpeg } from "@/lib/video/engines/ffmpeg";
-import type { EncodeJob } from "@/lib/video/engines/types";
+import type { ComposeClip, EncodeJob } from "@/lib/video/engines/types";
 import { ExportCanceledError } from "@/lib/video/errors";
-import { makeTestClip } from "@/lib/video/test-utils/make-clip";
-import { expectPixels, isBlue, isGreen, isRed, isWhite } from "@/lib/video/test-utils/colors";
+import { renderOverlayFrame } from "@/lib/video/overlay";
+import type { TextOverlay, TrimRange } from "@/lib/video/recipe";
+import { makeTestClip, type TestClipOptions } from "@/lib/video/test-utils/make-clip";
+import { expectPixels, isBlue, isGreen, isRed, isWhite, type Rgb } from "@/lib/video/test-utils/colors";
 import { inspectMp4, pixelAt } from "@/lib/video/test-utils/mp4";
 
 const TIMEOUT = 120_000;
@@ -303,6 +306,186 @@ describe("ffmpegEngine applies the edits", () => {
       );
       expect(out.type).toBe("video/webm");
       expect(await inspectMp4(out)).toMatchObject({ videoCodec: "vp9", audioCodec: "opus", width: 320, height: 180 });
+    },
+    TIMEOUT
+  );
+});
+
+describe("ffmpegEngine timeline", () => {
+  const W = 160;
+  const H = 120;
+  const PLAN = { width: W, height: H, videoBps: 300_000, audioBps: 96_000, steppedDown: false };
+
+  /** A tiny test clip (video only unless asked), probed by the backup reader. */
+  async function clip(o: Partial<TestClipOptions> & { seconds: number }): Promise<ComposeClip> {
+    const file = await makeTestClip({ width: W, height: H, audio: false, ...o });
+    return { file, info: await probeWithFfmpeg(file), crop: null, fit: null };
+  }
+
+  interface Options {
+    trims?: (TrimRange | null)[];
+    speed?: number;
+    reverse?: boolean;
+    window?: TrimRange;
+    volume?: number;
+    fadeInSec?: number;
+    fadeOutSec?: number;
+    text?: TextOverlay | null;
+  }
+  /** A job like the orchestrator will build: segments from `buildSegments`, the window defaulting to all of it. */
+  function timelineJob(clips: ComposeClip[], o: Options = {}): EncodeJob {
+    const ranges = clips.map((c, i) => o.trims?.[i] ?? { start: 0, end: c.info.durationSec });
+    const segments = buildSegments(ranges, o.speed ?? 1, o.reverse ?? false, 1);
+    const totalSec = segments[segments.length - 1].outEnd;
+    return job({
+      file: clips[0].file,
+      info: clips[0].info,
+      trim: null,
+      plan: PLAN,
+      timeline: {
+        clips,
+        segments,
+        totalSec,
+        window: o.window ?? { start: 0, end: totalSec },
+        volume: o.volume ?? 1,
+        fadeInSec: o.fadeInSec ?? 0,
+        fadeOutSec: o.fadeOutSec ?? 0,
+        text: o.text ?? null,
+        watermark: null,
+      },
+    });
+  }
+
+  async function expectPixel(out: Blob, atSec: number, is: (p: Rgb) => boolean, x = W / 2, y = H / 2) {
+    const px = await pixelAt(out, x, y, atSec);
+    expect(is(px), `${is.name} at (${x},${y}) ${atSec}s: ${px}`).toBe(true);
+  }
+
+  test(
+    "backup merge plays both clips",
+    async () => {
+      // Clip 1 has sound, clip 2 (the blue second half of a 2 s clip) has none: it gets silence.
+      const red = await clip({ seconds: 1, pattern: "solid-red", audio: true });
+      const halves = await clip({ seconds: 2, pattern: "halves" });
+      const out = await ffmpegEngine.encode(timelineJob([red, halves], { trims: [null, { start: 1, end: 2 }] }));
+      const m = await inspectMp4(out);
+      expect(m).toMatchObject({ videoCodec: "avc", audioCodec: "aac", width: W, height: H, rotation: 0 });
+      expect(m.durationSec).toBeGreaterThan(1.9);
+      expect(m.durationSec).toBeLessThan(2.1);
+      await expectPixel(out, 0.5, isRed);
+      await expectPixel(out, 1.5, isBlue);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "backup speed 2 halves the length",
+    async () => {
+      const halves = await clip({ seconds: 2, pattern: "halves", audio: true });
+      const out = await ffmpegEngine.encode(timelineJob([halves], { speed: 2 }));
+      const m = await inspectMp4(out);
+      expect(m.audioCodec).toBe("aac");
+      expect(m.durationSec).toBeGreaterThan(0.9);
+      expect(m.durationSec).toBeLessThan(1.1);
+      expect(Math.abs(m.videoFrames - 30)).toBeLessThanOrEqual(2);
+      await expectPixel(out, 0.25, isRed);
+      await expectPixel(out, 0.75, isBlue);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "backup reverse flips the order",
+    async () => {
+      const halves = await clip({ seconds: 2, pattern: "halves", audio: true });
+      const out = await ffmpegEngine.encode(timelineJob([halves], { reverse: true }));
+      const m = await inspectMp4(out);
+      expect(m.audioCodec).toBe("aac");
+      expect(m.durationSec).toBeGreaterThan(1.9);
+      expect(m.durationSec).toBeLessThan(2.1);
+      expect(Math.abs(m.videoFrames - 60)).toBeLessThanOrEqual(2);
+      await expectPixel(out, 0.3, isBlue);
+      await expectPixel(out, 1.7, isRed);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "backup overlay and fade",
+    async () => {
+      const red = await clip({ seconds: 2, pattern: "solid-red", audio: true });
+      const text: TextOverlay = { text: "Hi", sizePct: 20, color: "#ffffff", box: true, position: { anchor: "bottom" } };
+      const out = await ffmpegEngine.encode(timelineJob([red], { fadeInSec: 0.5, fadeOutSec: 0.5, volume: 2, text }));
+      expect((await inspectMp4(out)).audioCodec).toBe("aac");
+
+      // A pixel inside the text box but outside the letters: its padding, just in from the corner.
+      const overlay = await renderOverlayFrame(text, null, PLAN);
+      const ctx = overlay?.getContext("2d");
+      if (!ctx) throw new Error("no overlay");
+      const { data } = ctx.getImageData(0, 0, W, H);
+      let top = H;
+      let left = W;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] === 0) continue;
+        const p = (i - 3) / 4;
+        top = Math.min(top, Math.floor(p / W));
+        left = Math.min(left, p % W);
+      }
+      expect(top).toBeGreaterThan(H / 2); // anchored at the bottom
+      // The box is 55 % black over the red picture.
+      const isBox = ([r, g, b]: Rgb) => r > 80 && r < 150 && g < 50 && b < 50;
+      const isDark = (p: Rgb) => p.every((c) => c < 40);
+
+      await expectPixel(out, 0.02, isDark); // the first frame is black
+      await expectPixel(out, 1, isBox, left + 3, top + 3);
+      await expectPixel(out, 1, isRed, W / 2, 20);
+      await expectPixel(out, 1.98, isDark); // and the last fades out
+
+      // The second half of the output as its own part: a 1.5 s fade-in is two thirds done where it starts.
+      const part = await ffmpegEngine.encode(timelineJob([red], { fadeInSec: 1.5, window: { start: 1, end: 2 } }));
+      expect((await inspectMp4(part)).durationSec).toBeCloseTo(1, 1);
+      const isTwoThirds = ([r, g, b]: Rgb) => r > 120 && r < 215 && g < 50 && b < 50;
+      const isFull = ([r, g, b]: Rgb) => r > 235 && g < 50 && b < 50;
+      await expectPixel(part, 0.02, isTwoThirds);
+      await expectPixel(part, 0.8, isFull);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "probe aborted while running frees the queue",
+    async () => {
+      const file = await makeTestClip({ seconds: 1, width: W, height: H, audio: true });
+      // Warms the shared instance, so the next probe starts at once.
+      const info = await probeWithFfmpeg(file);
+      const plan = { ...PLAN, audioBps: 0 };
+      const order: string[] = [];
+
+      const running = new AbortController();
+      const probing = probeWithFfmpeg(file, undefined, running.signal);
+      // Queued behind the probe, and a second probe queued behind that.
+      const encoding = ffmpegEngine.encode(job({ file, info, trim: null, plan })).then((out) => {
+        order.push("encode");
+        return out;
+      });
+      const queued = new AbortController();
+      const waiting = probeWithFfmpeg(file, undefined, queued.signal).catch((e: unknown) => {
+        order.push("queued probe");
+        throw e;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      running.abort();
+      queued.abort();
+
+      await expect(probing).rejects.toBeInstanceOf(ExportCanceledError);
+      await expect(waiting).rejects.toBeInstanceOf(ExportCanceledError);
+      expect((await inspectMp4(await encoding)).videoCodec).toBe("avc");
+      // The queued probe stopped at once, before the encode ahead of it finished.
+      expect(order).toEqual(["queued probe", "encode"]);
+
+      const aborted = new AbortController();
+      aborted.abort();
+      await expect(probeWithFfmpeg(file, undefined, aborted.signal)).rejects.toBeInstanceOf(ExportCanceledError);
     },
     TIMEOUT
   );

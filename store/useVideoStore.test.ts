@@ -697,6 +697,36 @@ describe("superseded work", () => {
     expect(s.kind === "ready" && s.info.durationSec).toBe(7);
   });
 
+  test("closing or replacing the clip aborts its probe", async () => {
+    const signals: AbortSignal[] = [];
+    const probes: Deferred<VideoInfo>[] = [];
+    const probe = vi.fn((_f: File, _onStatus: (s: ProbeStatus) => void, signal: AbortSignal) => {
+      signals.push(signal);
+      return probes[probes.push(deferred<VideoInfo>()) - 1].promise;
+    });
+    const { deps } = makeDeps({ probe });
+    const store = createVideoStore(deps);
+    const first = store.getState().openFile(file("a.avi"));
+    expect(signals[0].aborted).toBe(false);
+    store.getState().reset(); // Cancel on the loading screen
+    expect(signals[0].aborted).toBe(true);
+    probes[0].reject(new ExportCanceledError());
+    await first;
+    expect(store.getState().load.kind).toBe("empty");
+
+    const second = store.getState().openFile(file("b.avi"));
+    expect(signals[1].aborted).toBe(false);
+    const third = store.getState().openFile(file("c.avi"));
+    expect(signals[1].aborted).toBe(true);
+    probes[1].reject(new ExportCanceledError());
+    probes[2].resolve(INFO);
+    await Promise.all([second, third]);
+    expect(store.getState().load).toMatchObject({ kind: "ready", file: { name: "c.avi" } });
+    // A probe that has finished is not aborted later.
+    store.getState().reset();
+    expect(signals[2].aborted).toBe(false);
+  });
+
   test("a superseded proxy build is aborted and its blob discarded", async () => {
     const proxy = deferred<Blob | null>();
     let signal: AbortSignal | undefined;

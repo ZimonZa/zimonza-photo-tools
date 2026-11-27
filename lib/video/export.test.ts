@@ -423,6 +423,22 @@ describe("diagnostics", () => {
     );
     expect(statuses).toContainEqual({ phase: "probe-fallback", reason: "Fast engine can't read this file: Unsupported container" });
   });
+
+  test("the probe's signal reaches ffmpeg's reader", async () => {
+    let received: AbortSignal | undefined;
+    const probe = createProbe(
+      async () => {
+        throw new Error("Unsupported container");
+      },
+      async (_file, _onEngineDownload, signal) => {
+        received = signal;
+        return INFO;
+      }
+    );
+    const controller = new AbortController();
+    await probe(new File(["x"], "a.avi"), { signal: controller.signal });
+    expect(received).toBe(controller.signal);
+  });
 });
 
 describe("result", () => {

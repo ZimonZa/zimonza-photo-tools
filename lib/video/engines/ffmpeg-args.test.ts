@@ -1,5 +1,19 @@
 import { describe, expect, test } from "vitest";
-import { buildFfmpegArgs, buildVideoFilter, ffmpegAssetUrls, parseFfmpegProbe, parseFfmpegTime } from "@/lib/video/engines/ffmpeg-args";
+import { buildSegments } from "@/lib/video/compose-plan";
+import {
+  BACKUP_MAX_PIECES,
+  BACKUP_REVERSE_BYTES,
+  backupTimelineCheck,
+  buildFfmpegArgs,
+  buildTimelineArgs,
+  buildVideoFilter,
+  ffmpegAssetUrls,
+  parseFfmpegProbe,
+  parseFfmpegTime,
+} from "@/lib/video/engines/ffmpeg-args";
+import type { ComposeClip, TimelineJob, VideoInfo } from "@/lib/video/engines/types";
+import type { CropRect, FitMode, FrameEdits } from "@/lib/video/frame";
+import type { Container, TrimRange } from "@/lib/video/recipe";
 
 const E = { rotate: 0, flipH: false, flipV: false, crop: null, fit: null } as const;
 const PLAN = { width: 1280, height: 720, videoBps: 1_500_000, audioBps: 128_000, steppedDown: false };
@@ -168,5 +182,287 @@ describe("ffmpegAssetUrls", () => {
 
   test("prefixes the GitHub Pages base path", () => {
     expect(ffmpegAssetUrls("/zimonza-photo-tools").coreURL).toBe("/zimonza-photo-tools/ffmpeg/core/ffmpeg-core.js");
+  });
+});
+
+describe("buildTimelineArgs", () => {
+  const info = (o: Partial<VideoInfo> = {}): VideoInfo => ({
+    durationSec: 4,
+    startSec: 0,
+    width: 1280,
+    height: 720,
+    rotation: 0,
+    videoCodec: "h264",
+    audioCodec: "aac",
+    hasAudio: true,
+    readableByMediabunny: false,
+    ...o,
+  });
+  const clip = (o: Partial<VideoInfo> = {}, frame: { crop?: CropRect; fit?: FitMode } = {}): ComposeClip => ({
+    file: new File([], "a.mp4"),
+    info: info(o),
+    crop: frame.crop ?? null,
+    fit: frame.fit ?? null,
+  });
+
+  interface Options {
+    trims?: (TrimRange | null)[];
+    speed?: number;
+    reverse?: boolean;
+    loop?: number;
+    window?: TrimRange;
+    volume?: number;
+    fadeInSec?: number;
+    fadeOutSec?: number;
+  }
+  /** Segments from `buildSegments`, the window defaulting to the whole output. */
+  function timeline(clips: ComposeClip[], o: Options = {}): TimelineJob {
+    const ranges = clips.map((c, i) => o.trims?.[i] ?? { start: 0, end: c.info.durationSec });
+    const segments = buildSegments(ranges, o.speed ?? 1, o.reverse ?? false, o.loop ?? 1);
+    const totalSec = segments[segments.length - 1].outEnd;
+    return {
+      clips,
+      segments,
+      totalSec,
+      window: o.window ?? { start: 0, end: totalSec },
+      volume: o.volume ?? 1,
+      fadeInSec: o.fadeInSec ?? 0,
+      fadeOutSec: o.fadeOutSec ?? 0,
+      text: null,
+      watermark: null,
+    };
+  }
+  const args = (
+    t: TimelineJob,
+    o: { overlay?: boolean; plan?: typeof PLAN; edits?: FrameEdits; container?: Container } = {}
+  ) =>
+    buildTimelineArgs({
+      inPaths: t.clips.map((_, i) => `/in/input${i}.mp4`),
+      overlayPath: o.overlay ? "/overlay.png" : null,
+      outPath: o.container === "webm" ? "/out.webm" : "/out.mp4",
+      timeline: t,
+      plan: o.plan ?? PLAN,
+      edits: o.edits ?? E,
+      container: o.container ?? "mp4",
+    });
+  const graphOf = (a: string[]) => a[a.indexOf("-filter_complex") + 1];
+  const NORMALISE = "aresample=48000,aformat=channel_layouts=stereo:sample_fmts=fltp";
+  const SCALE = "scale=1280:720:flags=bicubic,setsar=1,format=yuv420p";
+
+  test("each windowed segment is its own input, trimmed with -ss/-t", () => {
+    expect(args(timeline([clip(), clip()], { trims: [null, { start: 1, end: 3 }] }))).toEqual([
+      "-hide_banner",
+      "-ss", "0", "-t", "4", "-i", "/in/input0.mp4",
+      "-ss", "1", "-t", "2", "-i", "/in/input1.mp4",
+      "-filter_complex",
+      `[0:v]${SCALE}[v0];` +
+        `[0:a]${NORMALISE},atrim=duration=4,apad=whole_dur=4[a0];` +
+        `[1:v]${SCALE}[v1];` +
+        `[1:a]${NORMALISE},atrim=duration=2,apad=whole_dur=2[a1];` +
+        "[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]",
+      "-map", "[vout]", "-map", "[aout]",
+      "-fps_mode", "passthrough",
+      "-c:v", "libx264", "-preset", "veryfast", "-b:v", "1500000", "-maxrate", "1800000", "-bufsize", "3000000",
+      "-c:a", "aac", "-b:a", "128000", "-ac", "2",
+      "-movflags", "+faststart", "-y", "/out.mp4",
+    ]);
+  });
+
+  test("a window keeps only its pieces, cut to it", () => {
+    // Output 0-4 s is clip 1, 4-6 s is clip 2's 1-3 s; the window 3-5 s cuts both.
+    const a = args(timeline([clip(), clip()], { trims: [null, { start: 1, end: 3 }], window: { start: 3, end: 5 } }));
+    expect(a.slice(1, 13)).toEqual([
+      "-ss", "3", "-t", "1", "-i", "/in/input0.mp4",
+      "-ss", "1", "-t", "1", "-i", "/in/input1.mp4",
+    ]);
+    // A loop of one clip mounts it once but reads it once per play.
+    const looped = args(timeline([clip({ durationSec: 2 })], { loop: 3 }));
+    expect(looped.filter((x) => x === "/in/input0.mp4")).toHaveLength(3);
+    expect(graphOf(looped)).toContain("concat=n=3:v=1:a=1");
+  });
+
+  test("speed uses setpts, fps 30 and an atempo chain", () => {
+    const g = graphOf(args(timeline([clip({ durationSec: 8 })], { speed: 4 })));
+    expect(g).toContain(`[0:v]${SCALE},setpts=PTS/4,fps=30[v0]`);
+    expect(g).toContain(`[0:a]atempo=2,atempo=2,${NORMALISE},atrim=duration=2,apad=whole_dur=2[a0]`);
+    expect(args(timeline([clip({ durationSec: 8 })], { speed: 4 })).slice(1, 7)).toEqual(["-ss", "0", "-t", "8", "-i", "/in/input0.mp4"]);
+
+    const slow = graphOf(args(timeline([clip({ durationSec: 1 })], { speed: 0.25 })));
+    expect(slow).toContain("setpts=PTS/0.25,fps=30[v0]");
+    expect(slow).toContain("[0:a]atempo=0.5,atempo=0.5,");
+    // Normal speed keeps each frame's own timing: no setpts, no fps.
+    const plain = graphOf(args(timeline([clip()])));
+    expect(plain).not.toContain("setpts");
+    expect(plain).not.toContain("fps=");
+    expect(plain).not.toContain("atempo");
+  });
+
+  test("reverse comes after scaling so it buffers output-size frames", () => {
+    // Clip 2 plays first, each clip backwards.
+    const a = args(timeline([clip(), clip({ durationSec: 2 })], { reverse: true }));
+    expect(a.slice(1, 13)).toEqual([
+      "-ss", "0", "-t", "2", "-i", "/in/input1.mp4",
+      "-ss", "0", "-t", "4", "-i", "/in/input0.mp4",
+    ]);
+    const g = graphOf(a);
+    // Re-timed to 30 fps first, so it holds exactly the output's frames.
+    expect(g).toContain(`[0:v]${SCALE},fps=30,reverse[v0]`);
+    expect(g).toContain(`[0:a]areverse,${NORMALISE},atrim=duration=2,apad=whole_dur=2[a0]`);
+    expect(g.indexOf("scale=")).toBeLessThan(g.indexOf("reverse"));
+
+    const fast = graphOf(args(timeline([clip()], { reverse: true, speed: 2 })));
+    expect(fast).toContain(`${SCALE},setpts=PTS/2,fps=30,reverse[v0]`);
+    expect(fast).toContain("[0:a]areverse,atempo=2,");
+  });
+
+  test("a silent clip gets anullsrc of its length", () => {
+    const g = graphOf(args(timeline([clip({ durationSec: 3 }), clip({ durationSec: 4, hasAudio: false })], { speed: 2 })));
+    expect(g).toContain("anullsrc=r=48000:cl=stereo,atrim=duration=2[a1]");
+    expect(g).not.toContain("[1:a]");
+    expect(g).toContain("[v0][a0][v1][a1]concat=n=2:v=1:a=1");
+  });
+
+  test("segments are joined with concat, then overlay, fades and volume", () => {
+    const t = timeline([clip({ durationSec: 5 }), clip({ durationSec: 5 })], { fadeInSec: 1, fadeOutSec: 1, volume: 2 });
+    const a = args(t, { overlay: true });
+    // The overlay is the last input: one picture, which `overlay` repeats on every frame.
+    expect(a.slice(13, 15)).toEqual(["-i", "/overlay.png"]);
+    const g = graphOf(a);
+    expect(g).toContain("[v0][a0][v1][a1]concat=n=2:v=1:a=1[cv][ca];");
+    expect(g).toContain("[cv][2:v]overlay=0:0,fade=t=in:st=0:d=1,fade=t=out:st=9:d=1[vout]");
+    expect(g).toContain("[ca]volume=2,alimiter=limit=0.97:level=0,afade=t=in:st=0:d=1,afade=t=out:st=9:d=1[aout]");
+  });
+
+  test("no limiter at volume 1 and no overlay without one", () => {
+    const g = graphOf(args(timeline([clip()])));
+    expect(g).not.toContain("volume");
+    expect(g).not.toContain("alimiter");
+    expect(g).not.toContain("overlay=0:0");
+    expect(args(timeline([clip()]))).not.toContain("/overlay.png");
+    // Quieter needs no limiter.
+    expect(graphOf(args(timeline([clip()], { volume: 0.5 })))).toContain("[ca]volume=0.5[aout]");
+  });
+
+  test("fades follow whole-output time in a part window", () => {
+    const t = (window: TrimRange, fadeInSec: number, fadeOutSec: number) =>
+      timeline([clip({ durationSec: 10 })], { window, fadeInSec, fadeOutSec });
+    // Both fades reach into 4-10 s. ffmpeg's fades can't start before 0, so the part is moved to its
+    // whole-output time around them, and back.
+    const g = graphOf(args(t({ start: 4, end: 10 }, 5, 3)));
+    expect(g).toContain("[cv]setpts=PTS+4/TB,fade=t=in:st=0:d=5,fade=t=out:st=7:d=3,setpts=PTS-4/TB[vout]");
+    expect(g).toContain("[ca]asetpts=PTS+4/TB,afade=t=in:st=0:d=5,afade=t=out:st=7:d=3,asetpts=PTS-4/TB[aout]");
+    // A fade outside the window is left out.
+    const first = graphOf(args(t({ start: 0, end: 4 }, 1, 3)));
+    expect(first).toContain("fade=t=in:st=0:d=1[vout]");
+    expect(first).not.toContain("fade=t=out");
+    expect(first).not.toContain("setpts");
+    const last = graphOf(args(t({ start: 5, end: 10 }, 1, 3)));
+    expect(last).toContain("[cv]setpts=PTS+5/TB,fade=t=out:st=7:d=3,setpts=PTS-5/TB[vout]");
+    expect(last).not.toContain("fade=t=in");
+  });
+
+  test("without audio: concat has no audio, no audio chains and -an", () => {
+    const a = args(timeline([clip(), clip({ hasAudio: false })], { fadeInSec: 1, volume: 2 }), { plan: { ...PLAN, audioBps: 0 } });
+    const g = graphOf(a);
+    expect(g).toContain("[v0][v1]concat=n=2:v=1:a=0[cv]");
+    expect(g).not.toMatch(/\[\d+:a\]|anullsrc|afade|volume|\[a\d\]/);
+    expect(a).toContain("-an");
+    expect(a).not.toContain("[aout]");
+    expect(a).not.toContain("-c:a");
+  });
+
+  test("each clip keeps its own crop and fit, the user's turn and flips apply to every clip", () => {
+    const crop = { left: 0, top: 0, width: 720, height: 720 };
+    const g = graphOf(
+      args(timeline([clip(), clip({}, { crop, fit: "blur" }), clip({}, { fit: "cover" })]), {
+        edits: { ...E, rotate: 90, flipH: true },
+      })
+    );
+    expect(g).toContain("[0:v]transpose=1,hflip,scale=1280:720:flags=bicubic,setsar=1,format=yuv420p[v0]");
+    // The blur graph, with its labels made this piece's own.
+    expect(g).toContain(
+      "[1:v]transpose=1,hflip,crop=720:720:0:0,split=2[p1bgsrc][p1fgsrc];" +
+        "[p1bgsrc]scale=320:180:force_original_aspect_ratio=increase,crop=320:180,boxblur=10:2,scale=1280:720,eq=brightness=-0.08[p1bg];" +
+        "[p1fgsrc]scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic[p1fg];" +
+        "[p1bg][p1fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v1]"
+    );
+    expect(g).toContain(
+      "[2:v]transpose=1,hflip,scale=1280:720:force_original_aspect_ratio=increase:flags=bicubic,crop=1280:720,setsar=1,format=yuv420p[v2]"
+    );
+
+    // A re-timed blur piece continues from the blur graph's end.
+    const fast = graphOf(args(timeline([clip({}, { fit: "blur" })], { speed: 2 })));
+    expect(fast).toContain("[p0bg][p0fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p,setpts=PTS/2,fps=30[v0]");
+  });
+
+  test("the codec arguments are the plain command's", () => {
+    for (const container of ["mp4", "webm"] as const) {
+      for (const plan of [PLAN, { ...PLAN, audioBps: 0 }]) {
+        const outPath = container === "webm" ? "/out.webm" : "/out.mp4";
+        const plain = buildFfmpegArgs({ inPath: "/in/input.mp4", outPath, trim: null, plan, edits: E, container });
+        const tl = args(timeline([clip()]), { plan, container });
+        expect(tl.slice(tl.indexOf("-c:v"))).toEqual(plain.slice(plain.indexOf("-c:v")));
+      }
+    }
+  });
+});
+
+describe("backupTimelineCheck", () => {
+  const info: VideoInfo = {
+    durationSec: 60,
+    startSec: 0,
+    width: 1280,
+    height: 720,
+    rotation: 0,
+    videoCodec: "h264",
+    audioCodec: "aac",
+    hasAudio: true,
+    readableByMediabunny: false,
+  };
+  const one = (sec: number): ComposeClip => ({ file: new File([], "a.avi"), info: { ...info, durationSec: sec }, crop: null, fit: null });
+  const timeline = (clips: ComposeClip[], o: { reverse?: boolean; loop?: number; speed?: number; window?: TrimRange } = {}): TimelineJob => {
+    const segments = buildSegments(
+      clips.map((c) => ({ start: 0, end: c.info.durationSec })),
+      o.speed ?? 1,
+      o.reverse ?? false,
+      o.loop ?? 1
+    );
+    const totalSec = segments[segments.length - 1].outEnd;
+    return { clips, segments, totalSec, window: o.window ?? { start: 0, end: totalSec }, volume: 1, fadeInSec: 0, fadeOutSec: 0, text: null, watermark: null };
+  };
+
+  test("limits", () => {
+    expect(BACKUP_MAX_PIECES).toBe(12);
+    expect(BACKUP_REVERSE_BYTES).toBe(600_000_000);
+  });
+
+  test("joins up to 12 windowed pieces", () => {
+    expect(backupTimelineCheck(PLAN, timeline([one(2)], { loop: 6 }))).toEqual({ ok: true });
+    expect(backupTimelineCheck(PLAN, timeline([one(2), one(2)], { loop: 6 }))).toEqual({ ok: true });
+    expect(backupTimelineCheck(PLAN, timeline([one(2), one(2), one(2)], { loop: 5 }))).toEqual({
+      ok: false,
+      reason: "The backup engine can join up to 12 pieces. Use fewer clips or loops.",
+    });
+    // A part counts only the pieces in its window: 15 pieces of 2 s, a 10 s part holds 5.
+    expect(backupTimelineCheck(PLAN, timeline([one(2), one(2), one(2)], { loop: 5, window: { start: 10, end: 20 } }))).toEqual({
+      ok: true,
+    });
+  });
+
+  test("reversed frames are held at the output size", () => {
+    // 1280x720 frames of 1.3824 MB: 600 MB holds 434 frames, 14.47 s at 30 fps.
+    expect(backupTimelineCheck(PLAN, timeline([one(14)], { reverse: true }))).toEqual({ ok: true });
+    const tooLong = { ok: false, reason: "This reverse is too long for the backup engine at this size.", smallerMayWork: true };
+    expect(backupTimelineCheck(PLAN, timeline([one(15)], { reverse: true }))).toEqual(tooLong);
+    // Every reversed piece counts; output seconds, so slow motion holds more frames.
+    expect(backupTimelineCheck(PLAN, timeline([one(8), one(8)], { reverse: true }))).toEqual(tooLong);
+    expect(backupTimelineCheck(PLAN, timeline([one(4)], { reverse: true, speed: 0.25 }))).toEqual(tooLong);
+    expect(backupTimelineCheck(PLAN, timeline([one(28)], { reverse: true, speed: 2 }))).toEqual({ ok: true });
+    // Only the window's pieces are encoded.
+    expect(backupTimelineCheck(PLAN, timeline([one(30)], { reverse: true, window: { start: 0, end: 10 } }))).toEqual({ ok: true });
+    // A smaller size holds more.
+    expect(backupTimelineCheck({ ...PLAN, width: 640, height: 360 }, timeline([one(15)], { reverse: true }))).toEqual({ ok: true });
+    // Forward play holds nothing.
+    expect(backupTimelineCheck(PLAN, timeline([one(600)]))).toEqual({ ok: true });
   });
 });
