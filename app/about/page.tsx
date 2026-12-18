@@ -5,7 +5,7 @@ import { TOOLS } from "@/lib/formats";
 export const metadata: Metadata = {
   title: "About",
   description:
-    "ZimonZa Photo Tools is a free, private, in-browser toolkit to resize, crop, convert and compress images.",
+    "ZimonZa Photo & Video Tools is a free, private, in-browser toolkit to resize, crop, convert and compress photos, and to compress, trim, merge and edit videos.",
 };
 
 export default function AboutPage() {
@@ -14,14 +14,14 @@ export default function AboutPage() {
       <h1 className="text-3xl font-bold tracking-tight">About</h1>
       <div className="mt-6 space-y-4 text-muted-foreground">
         <p>
-          ZimonZa Photo Tools is a small, fast collection of image utilities that
-          run entirely in your browser. No sign-up, no watermarks, no uploads —
-          just drop a file and get to work.
+          ZimonZa Photo &amp; Video Tools is a small, fast collection of photo
+          and video utilities that run entirely in your browser. No sign-up, no
+          watermarks, no uploads — just drop a file and get to work.
         </p>
         <p>
           Everything is processed on your own device using modern web
-          technology, which keeps your photos private and makes the tools
-          instant and free to use.
+          technology, which keeps your photos and videos private and makes the
+          tools free to use.
         </p>
       </div>
 

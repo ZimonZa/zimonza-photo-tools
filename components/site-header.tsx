@@ -18,7 +18,7 @@ export function SiteHeader() {
             <Aperture className="h-[18px] w-[18px]" />
           </span>
           <span className="hidden font-display tracking-tight sm:inline">
-            ZimonZa <span className="text-muted-foreground">Photo Tools</span>
+            ZimonZa <span className="text-muted-foreground">Photo &amp; Video Tools</span>
           </span>
         </Link>
 

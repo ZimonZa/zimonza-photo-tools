@@ -13,11 +13,12 @@ export function SiteFooter() {
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-accent to-accent2 text-accent-foreground">
                 <Aperture className="h-4 w-4" />
               </span>
-              ZimonZa Photo Tools
+              ZimonZa Photo &amp; Video Tools
             </p>
             <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-              Resize, crop, convert and compress images right in your browser.
-              Your files never leave your device.
+              Resize, crop, convert and compress photos, and compress, trim
+              and edit videos, right in your browser. Your files never leave
+              your device.
             </p>
             <p className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/40 px-3 py-1 text-xs text-muted-foreground">
               <ShieldCheck className="h-3.5 w-3.5 text-accent" />

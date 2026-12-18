@@ -17,11 +17,11 @@ const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: "ZimonZa Photo Tools — Resize, Crop, Convert & Compress Images",
-    template: "%s — ZimonZa Photo Tools",
+    default: "ZimonZa Photo & Video Tools — Resize, Compress, Convert & Edit Photos and Videos",
+    template: "%s — ZimonZa Photo & Video Tools",
   },
   description:
-    "Free online image resizer, cropper, converter and compressor. Resize by pixels, percent or target file size. Convert HEIC, AVIF, PNG and more to JPG, PNG or WebP. 100% private, processed in your browser.",
+    "Free online photo and video tools. Resize, crop, convert and compress images; compress, trim, merge, resize and convert videos. 100% private — everything is processed in your browser, nothing is uploaded.",
   keywords: [
     "image resizer",
     "photo resizer",
@@ -30,15 +30,29 @@ export const metadata: Metadata = {
     "compress image",
     "crop image",
     "resize image online",
+    "video editor",
+    "compress video",
+    "trim video",
+    "merge videos",
+    "video converter",
+    "mov to mp4",
+    "video to gif",
   ],
   icons: {
     icon: `${BASE_PATH}/icon.svg`,
   },
   openGraph: {
     type: "website",
-    title: "ZimonZa Photo Tools",
+    siteName: "ZimonZa Photo & Video Tools",
+    title: "ZimonZa Photo & Video Tools",
     description:
-      "Resize, crop, convert and compress images in your browser. Private and free.",
+      "Resize, crop, convert and compress photos, and edit videos, in your browser. Private and free.",
+  },
+  twitter: {
+    card: "summary",
+    title: "ZimonZa Photo & Video Tools",
+    description:
+      "Resize, crop, convert and compress photos, and edit videos, in your browser. Private and free.",
   },
 };
 
