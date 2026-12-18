@@ -120,12 +120,15 @@ describe("renderOverlayFrame", () => {
 
   test("text that is empty after trimming draws nothing", async () => {
     expect(await renderOverlayFrame(textOf({ text: "  \n " }), null, frame)).toBeNull();
-    const c = (await renderOverlayFrame(
-      textOf({ text: " " }),
-      { image: await redPng(), widthPct: 20, opacity: 1, position: { anchor: "top-left" } },
-      frame,
-    ))!;
-    expect(bbox(c, isBox).w).toBe(72);
+    // Next to a watermark, the frame is exactly the watermark's own frame: no box, no glyphs. (Pixel
+    // equality rather than the watermark's width, whose edges at x = 14.4 and 86.4 anti-alias
+    // differently from one canvas to another.)
+    const watermark = { image: await redPng(), widthPct: 20, opacity: 1, position: { anchor: "top-left" as const } };
+    const withText = (await renderOverlayFrame(textOf({ text: " " }), watermark, frame))!;
+    const alone = (await renderOverlayFrame(null, watermark, frame))!;
+    const pixels = (c: OffscreenCanvas) => c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+    expect(bbox(alone, isBox).w).toBeGreaterThan(0);
+    expect(pixels(withText)).toEqual(pixels(alone));
   });
 
   test("text is drawn on top of a watermark at the same anchor", async () => {
