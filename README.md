@@ -79,11 +79,12 @@ The browser and e2e suites use the installed Google Chrome (it has H.264/AAC Web
 ```
 app/            routes: home, /resize, /crop, /convert, /compress,
                 /[conversion] (photo format-pair SEO pages), /video (the editor),
-                about, privacy, sitemap, robots
+                /video/[tool] (video tool and format SEO pages), about, privacy,
+                sitemap, robots
 components/     ImageStudio, dropzone, preview, crop editor, panels, UI primitives;
                 video/studio/ (the video editor)
 lib/            decode.ts, process.ts (crop/resize/encode/target-size), formats.ts
-                (photo tools), video-tools.ts (video tools), site.ts;
+                (photo tools), video-tools.ts (video tools and SEO pages), site.ts;
                 video/ (recipe, engines, export, preview)
 store/          useImageStore.ts (photo queue + settings), useVideoStore.ts (editor)
 e2e/            Playwright specs

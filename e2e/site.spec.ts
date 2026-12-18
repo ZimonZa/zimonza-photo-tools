@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openClip, tapOrClick } from "./fixtures";
 
 /* The site around the tools: name, menus, home page, SEO pages and About. */
 
@@ -107,4 +108,54 @@ test("the footer links to both photo and video tools", async ({ page }) => {
   await expect(footer.getByRole("link", { name: "Image Resizer" })).toBeVisible();
   await expect(footer.getByRole("link", { name: "Merge Videos" })).toBeVisible();
   await expect(footer.getByRole("link", { name: "Video Editor" })).toHaveAttribute("href", /\/video\/$/);
+});
+
+test.describe("video landing pages", () => {
+  const canonical = (page: Page) => page.locator('link[rel="canonical"]');
+
+  test("/video/merge/ has its h1, a dropzone, the FAQ and a canonical link to itself", async ({ page }) => {
+    await page.goto("/video/merge/");
+    await expect(page).toHaveTitle(/Merge/);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText(/merge/i);
+    await expect(page.getByText("Drop a video here")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Frequently asked/ })).toBeVisible();
+    await expect(page.locator("dl dt").first()).toBeVisible();
+    await expect(canonical(page)).toHaveAttribute("href", /\/video\/merge\/$/);
+  });
+
+  test("/video/speed/ has a working dropzone", async ({ page }) => {
+    await page.goto("/video/speed/");
+    await openClip(page);
+    await expect(page.getByRole("navigation", { name: "Video tools" })).toBeVisible();
+  });
+
+  test("a tool page opens the editor on its own tool", async ({ page }) => {
+    await page.goto("/video/rotate/");
+    await openClip(page);
+    const rail = page.getByRole("navigation", { name: "Video tools" });
+    await expect(rail.getByRole("button", { name: "Rotate", exact: true })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("a format page sets the output format: /video/mp4-to-webm/ exports WebM", async ({ page }, info) => {
+    await page.goto("/video/mp4-to-webm/");
+    await openClip(page);
+    await tapOrClick(page.getByRole("button", { name: "Export", exact: true }), info);
+    const dialog = page.getByRole("dialog", { name: "Export" });
+    await expect(dialog.getByRole("button", { name: "WebM", exact: true })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("the editor is indexable, with real metadata and a canonical link", async ({ page }) => {
+    await page.goto("/video/");
+    await expect(page).toHaveTitle(/Free Online Video Editor/);
+    await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
+    await expect(canonical(page)).toHaveAttribute("href", /\/video\/$/);
+    await expect(page.locator('meta[name="description"]')).toHaveAttribute("content", /video/i);
+  });
+
+  test("sitemap.xml lists the editor and every video page", async ({ request }) => {
+    const xml = await (await request.get("/sitemap.xml")).text();
+    expect(xml).toContain("/video/</loc>");
+    expect(xml).toContain("/video/to-gif/</loc>");
+    expect(xml).toContain("/video/mov-to-mp4/</loc>");
+  });
 });
