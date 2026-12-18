@@ -1,12 +1,28 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { TOOLS } from "@/lib/formats";
+import { PHOTO_TOOLS, type ToolItem } from "@/lib/formats";
+import { VIDEO_TOOLS } from "@/lib/video-tools";
 
 export const metadata: Metadata = {
   title: "About",
   description:
     "ZimonZa Photo & Video Tools is a free, private, in-browser toolkit to resize, crop, convert and compress photos, and to compress, trim, merge and edit videos.",
 };
+
+function ToolList({ tools }: { tools: ToolItem[] }) {
+  return (
+    <ul className="mt-3 space-y-2">
+      {tools.map((tool) => (
+        <li key={tool.href}>
+          <Link href={tool.href} className="text-accent hover:underline">
+            {tool.title}
+          </Link>
+          <span className="text-muted-foreground"> — {tool.description}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export default function AboutPage() {
   return (
@@ -26,16 +42,10 @@ export default function AboutPage() {
       </div>
 
       <h2 className="mt-10 text-xl font-semibold">The tools</h2>
-      <ul className="mt-4 space-y-2">
-        {TOOLS.map((tool) => (
-          <li key={tool.href}>
-            <Link href={tool.href} className="text-accent hover:underline">
-              {tool.title}
-            </Link>
-            <span className="text-muted-foreground"> — {tool.description}</span>
-          </li>
-        ))}
-      </ul>
+      <h3 className="mt-6 font-semibold">Photo tools</h3>
+      <ToolList tools={PHOTO_TOOLS} />
+      <h3 className="mt-6 font-semibold">Video tools</h3>
+      <ToolList tools={VIDEO_TOOLS} />
     </div>
   );
 }

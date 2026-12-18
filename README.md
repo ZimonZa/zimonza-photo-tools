@@ -83,7 +83,8 @@ app/            routes: home, /resize, /crop, /convert, /compress,
 components/     ImageStudio, dropzone, preview, crop editor, panels, UI primitives;
                 video/studio/ (the video editor)
 lib/            decode.ts, process.ts (crop/resize/encode/target-size), formats.ts
-                (photo tools), site.ts; video/ (recipe, engines, export, preview)
+                (photo tools), video-tools.ts (video tools), site.ts;
+                video/ (recipe, engines, export, preview)
 store/          useImageStore.ts (photo queue + settings), useVideoStore.ts (editor)
 e2e/            Playwright specs
 ```
