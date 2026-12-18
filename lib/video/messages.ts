@@ -2,8 +2,10 @@
 import type { VideoInfo } from "@/lib/video/engines/types";
 import {
   ExportCanceledError,
+  InvalidEditError,
   InvalidSizeError,
   InvalidTrimError,
+  ReverseTooLongError,
   TargetNotReachedError,
   TargetTooSmallError,
 } from "@/lib/video/errors";
@@ -46,6 +48,8 @@ export function describeStatus(s: ExportStatus): string {
       return `Reading with the backup engine: ${s.reason}`;
     case "fallback":
       return `Switching to the backup engine: ${s.reason}`;
+    case "part":
+      return `Part ${s.index} of ${s.count}`;
   }
 }
 
@@ -79,6 +83,7 @@ export function describeStudioStatus(s: ExportStatus): string {
 const FALLBACK_REASONS: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^This browser has no built-in video encoder\.$/, () => "it has no built-in video encoder"],
   [/^The fast engine can't read this file type\.$/, () => "it can't read this file type"],
+  [/^The fast engine can't read clip (\d+)\.$/, (m) => `it can't read clip ${m[1]}`],
   [/^This browser can't encode Opus audio for WebM\.$/, () => "it can't encode WebM sound"],
   [/^This browser can't encode (H\.264|VP9) at (\d+×\d+)\.$/, (m) => `it can't encode ${m[1]} at ${m[2]}`],
 ];
@@ -138,6 +143,8 @@ export function describeExportError(e: unknown, targetBytes: number | null): { m
   }
   if (e instanceof InvalidTrimError) return { message: "The trimmed part is too short — keep at least 0.1 seconds." };
   if (e instanceof InvalidSizeError) return { message: SIZE_TOO_SMALL };
+  // Their messages are written for the user (an edit out of range, an unreadable watermark, a long reverse).
+  if (e instanceof InvalidEditError || e instanceof ReverseTooLongError) return { message: e.message };
   if (e instanceof TargetNotReachedError) {
     const target = targetBytes === null ? "the target" : `${(targetBytes / MB).toFixed(1).replace(/\.0$/, "")} MB`;
     return {

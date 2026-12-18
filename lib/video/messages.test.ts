@@ -1,14 +1,16 @@
 import { describe, expect, test } from "vitest";
 import {
   ExportCanceledError,
+  InvalidEditError,
   InvalidSizeError,
   InvalidTrimError,
+  ReverseTooLongError,
   TargetNotReachedError,
   TargetTooSmallError,
 } from "@/lib/video/errors";
 import { MAX_TARGET_ATTEMPTS } from "@/lib/video/bitrate";
 import { checkFastEngine, type DeviceEncoders } from "@/lib/video/engines/webcodecs";
-import type { VideoInfo } from "@/lib/video/engines/types";
+import type { TimelineJob, VideoInfo } from "@/lib/video/engines/types";
 import {
   customSizeError,
   describeExportError,
@@ -102,6 +104,12 @@ describe("describeExportError", () => {
   });
   test("cancel is silent, others are generic", () => {
     expect(describeExportError(new ExportCanceledError(), null)).toBeNull();
+    expect(describeExportError(new InvalidEditError("The fades are longer than the video."), null)).toEqual({
+      message: "The fades are longer than the video.",
+    });
+    expect(describeExportError(new ReverseTooLongError(180), null)).toEqual({
+      message: "Reverse works on up to 180 seconds of video. Trim it shorter.",
+    });
     expect(describeExportError(new Error("boom"), null)).toEqual({ message: "Something went wrong: boom" });
     expect(describeExportError("x", null)).toEqual({ message: "Something went wrong." });
   });
@@ -116,6 +124,10 @@ describe("describeStatus", () => {
       "Switching to the backup engine: no codec"
     );
     expect(describeStatus({ phase: "probing" })).toBe("Reading the video…");
+  });
+  test("names the part being made", () => {
+    expect(describeStatus({ phase: "part", index: 2, count: 3 })).toBe("Part 2 of 3");
+    expect(describeStudioStatus({ phase: "part", index: 2, count: 3 })).toBe("Part 2 of 3");
   });
 });
 
@@ -146,8 +158,8 @@ describe("fallbackReasonText", () => {
     canEncodeAudio: async () => true,
     ...over,
   });
-  const reasonOf = async (info: VideoInfo, container: "mp4" | "webm", e: DeviceEncoders) => {
-    const check = await checkFastEngine(info, plan, container, e);
+  const reasonOf = async (info: VideoInfo, container: "mp4" | "webm", e: DeviceEncoders, timeline: TimelineJob | null = null) => {
+    const check = await checkFastEngine(info, plan, container, e, timeline);
     if (check.ok) throw new Error("expected the fast engine to refuse");
     return check.reason;
   };
@@ -165,6 +177,21 @@ describe("fallbackReasonText", () => {
     expect(fallbackReasonText(await reasonOf(INFO, "mp4", encoders({ canEncodeVideo: async () => false })))).toBe(
       "it can't encode H.264 at 3840×2160"
     );
+    const merge: TimelineJob = {
+      clips: [
+        { file: new File([], "a.mp4"), info: INFO, crop: null, fit: null },
+        { file: new File([], "b.avi"), info: { ...INFO, readableByMediabunny: false }, crop: null, fit: null },
+      ],
+      segments: [],
+      totalSec: 12,
+      window: { start: 0, end: 12 },
+      volume: 1,
+      fadeInSec: 0,
+      fadeOutSec: 0,
+      text: null,
+      watermark: null,
+    };
+    expect(fallbackReasonText(await reasonOf(INFO, "mp4", encoders(), merge))).toBe("it can't read clip 2");
   });
 
   test("an engine's error text never reaches the dialog", () => {
