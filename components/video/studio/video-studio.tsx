@@ -14,6 +14,7 @@ import { RotatePanel } from "./panels/rotate-panel";
 import { SizePanel } from "./panels/size-panel";
 import { SoundPanel } from "./panels/sound-panel";
 import { SpeedPanel } from "./panels/speed-panel";
+import { TextPanel } from "./panels/text-panel";
 import { TrimPanel } from "./panels/trim-panel";
 import { PreviewPlayer } from "./preview-player";
 import { Timeline } from "./timeline";
@@ -80,6 +81,8 @@ function ToolPanel({ tool }: { tool: ToolId }) {
       return <SpeedPanel />;
     case "effects":
       return <EffectsPanel />;
+    case "text":
+      return <TextPanel />;
     case "sound":
       return <SoundPanel />;
   }

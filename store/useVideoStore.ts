@@ -20,7 +20,7 @@ export const QUALITY_DEBOUNCE_MS = 1000;
 
 const DEFAULT_TARGET_MB = 10;
 
-export type ToolId = "trim" | "crop" | "size" | "rotate" | "speed" | "effects" | "sound";
+export type ToolId = "trim" | "crop" | "size" | "rotate" | "speed" | "effects" | "text" | "sound";
 
 /** What a probe reports while it reads a file the fast reader can't: the switch to ffmpeg's reader and its download. */
 export type ProbeStatus = Extract<ExportStatus, { phase: "probe-fallback" | "loading-engine" }>;

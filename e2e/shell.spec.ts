@@ -1,7 +1,7 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { gotoStudio, isPhone, openClip } from "./fixtures";
 
-const TOOLS = ["Trim", "Crop", "Size", "Rotate", "Speed", "Effects", "Sound"];
+const TOOLS = ["Trim", "Crop", "Size", "Rotate", "Speed", "Effects", "Text", "Sound"];
 
 test.beforeEach(async ({ page }) => gotoStudio(page));
 

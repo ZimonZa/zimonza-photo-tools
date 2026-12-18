@@ -130,3 +130,82 @@ test("Sound: the Volume slider sets the preview's volume up to 100 % and the rec
   await expect(volume).toHaveCount(0);
   await expect(estimate(page).getByText("No sound")).toBeVisible();
 });
+
+type Rgb = [number, number, number];
+
+/** One pixel of the preview canvas at a fraction of its width and height. */
+function pixel(page: Page, fx: number, fy: number): Promise<Rgb> {
+  return previewCanvas(page).evaluate(
+    (el: HTMLCanvasElement, [fx, fy]) => {
+      const ctx = el.getContext("2d");
+      if (!ctx || !el.width || !el.height) return [0, 0, 0] as Rgb;
+      const d = ctx.getImageData(Math.floor(el.width * fx), Math.floor(el.height * fy), 1, 1).data;
+      return [d[0], d[1], d[2]] as Rgb;
+    },
+    [fx, fy] as const
+  );
+}
+const isWhite = ([r, g, b]: Rgb) => r > 200 && g > 200 && b > 200;
+
+/** Put a file made in the page (`kind`: a 64×64 green PNG, or bytes that aren't an image) on the logo input. */
+async function chooseLogo(page: Page, kind: "png" | "broken") {
+  await page.evaluate(async (kind) => {
+    let blob: Blob;
+    if (kind === "png") {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 64;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#00ff00";
+      ctx.fillRect(0, 0, 64, 64);
+      blob = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), "image/png"));
+    } else {
+      blob = new Blob(["not a picture"], { type: "image/png" });
+    }
+    const input = document.querySelector('input[type=file][accept="image/png,image/jpeg"]') as HTMLInputElement;
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], kind === "png" ? "logo.png" : "broken.png", { type: "image/png" }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }, kind);
+}
+
+test("Text: typed text drawn where the position grid says; a logo shows its thumbnail and draws; a broken image says why", async ({ page }, info) => {
+  await openClip(page, { pattern: "quadrants" });
+  const panel = await openTool(page, info, "Text");
+  // Bottom centre, a little right of the middle: the white quadrant, under where a bottom box goes.
+  const spot = () => pixel(page, 0.55, 0.94);
+  await expect.poll(async () => isWhite(await spot())).toBe(true);
+
+  await panel.getByRole("textbox", { name: "Text" }).fill("Hello");
+  const bottom = panel.getByRole("group", { name: "Text position" }).getByRole("button", { name: "Bottom", exact: true });
+  await expect(bottom).toHaveAttribute("aria-pressed", "false");
+  expect(isWhite(await spot())).toBe(true);
+  await tapOrClick(bottom, info);
+  await expect(bottom).toHaveAttribute("aria-pressed", "true");
+  // The half-black box now covers the spot.
+  await expect.poll(async () => (await spot()).reduce((a, b) => a + b, 0)).toBeLessThan(450);
+
+  // A broken image: the overlay's own message, and no logo.
+  await chooseLogo(page, "broken");
+  await expect(panel.getByRole("alert")).toHaveText("The watermark image can't be read. Use a PNG or JPG file.");
+  await expect(panel.getByRole("img", { name: "Logo" })).toHaveCount(0);
+
+  // A PNG: its thumbnail, its controls, and green in the bottom-right corner of the preview.
+  const corner = () => pixel(page, 0.88, 0.85);
+  expect(isWhite(await corner())).toBe(true);
+  await chooseLogo(page, "png");
+  await expect(panel.getByRole("img", { name: "Logo" })).toBeVisible();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(panel.getByRole("slider", { name: "Width" })).toHaveValue("20");
+  await expect(panel.getByRole("slider", { name: "Opacity" })).toHaveValue("80");
+  await expect
+    .poll(async () => {
+      const [r, g] = await corner();
+      return r < 120 && g > 160;
+    })
+    .toBe(true);
+
+  await tapOrClick(panel.getByRole("button", { name: "Remove logo" }), info);
+  await expect(panel.getByRole("img", { name: "Logo" })).toHaveCount(0);
+  await expect.poll(async () => isWhite(await corner())).toBe(true);
+});

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Pause, Play, VideoOff } from "lucide-react";
 import { Segmented } from "@/components/ui";
 import type { VideoInfo } from "@/lib/video/engines/types";
+import { renderOverlayFrame } from "@/lib/video/overlay";
 import {
   containSize,
   drawOverlayAndFade,
@@ -81,10 +82,11 @@ export interface PreviewPlayerProps {
 /**
  * The live preview: a hidden `<video>` drawn onto a canvas every frame with the current edits, in
  * the export's frame, looping inside the trim. It plays at the recipe's speed (pitch kept) and
- * volume (up to 100 %), and draws the fades at each frame's output time; reverse shows only in the
- * export and the compressed sample. With Preview quality on, Original | Compressed
- * switches to the store's 3-second compressed sample. The store's playhead is only set on pause,
- * on a loop back to the start, and after a seek, never per frame (each set restarts the sample).
+ * volume (up to 100 %), draws the text and watermark like the engines, and the fades at each
+ * frame's output time; reverse shows only in the export and the compressed sample. With Preview
+ * quality on, Original | Compressed switches to the store's 3-second compressed sample. The store's
+ * playhead is only set on pause, on a loop back to the start, and after a seek, never per frame
+ * (each set restarts the sample).
  */
 export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false }: PreviewPlayerProps) {
   const recipe = useVideoStore((s) => s.recipe);
@@ -102,6 +104,9 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
   const sampleRef = useRef<HTMLVideoElement>(null);
   const frameRef = useRef(frame);
   const recipeRef = useRef(recipe);
+  /** The text and watermark, drawn once at the output size; the preview scales it like the picture. */
+  const [overlay, setOverlay] = useState<OffscreenCanvas | null>(null);
+  const overlayRef = useRef(overlay);
   /** Seconds the `<video>` clock runs ahead of the clip's own (the file's first timestamp, in browsers that keep it). */
   const offsetRef = useRef(0);
   const lastSeekId = useRef(seekRequest.id);
@@ -130,15 +135,35 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
     });
     // The fade at the output time this frame plays (the first play of a loop), over everything.
     const clipTime = video.currentTime - offsetRef.current;
-    drawOverlayAndFade(ctx, null, previewFadeGain({ ...recipeRef.current, trim }, info.durationSec, clipTime), out);
+    drawOverlayAndFade(ctx, overlayRef.current, previewFadeGain({ ...recipeRef.current, trim }, info.durationSec, clipTime), out);
   }, [info.width, info.height, info.durationSec]);
 
   // New edits or a new canvas size: redraw now, also while paused.
   useEffect(() => {
     frameRef.current = frame;
     recipeRef.current = recipe;
+    overlayRef.current = overlay;
     draw();
-  }, [frame, recipe, canvasSize.width, canvasSize.height, draw]);
+  }, [frame, recipe, overlay, canvasSize.width, canvasSize.height, draw]);
+
+  // Draw the overlay again only when its settings or the output size change, never per frame.
+  const { text, watermark } = recipe;
+  const { width: outWidth, height: outHeight } = frame.out;
+  useEffect(() => {
+    if (!text && !watermark) {
+      setOverlay(null);
+      return;
+    }
+    let current = true;
+    renderOverlayFrame(text, watermark, { width: outWidth, height: outHeight }).then(
+      (canvas) => current && setOverlay(canvas),
+      // An unreadable logo never reaches the recipe from the Text panel, which says why.
+      () => current && setOverlay(null)
+    );
+    return () => {
+      current = false;
+    };
+  }, [text, watermark, outWidth, outHeight]);
 
   // Per-frame drawing and the trim loop, for the life of this source. Times here are clip time (trim time);
   // `at` / `clipTime` convert from and to the element's clock.
