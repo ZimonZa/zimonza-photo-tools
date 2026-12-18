@@ -11,7 +11,7 @@ import { useVideoStore } from "@/store/useVideoStore";
  * target MB is the problem, and the export view (which holds that field) is where to fix it.
  */
 export type ExportPlanState =
-  | { ok: true; width: number; height: number; steppedDown: boolean; estimatedBytes: number }
+  | { ok: true; width: number; height: number; steppedDown: boolean; estimatedBytes: number; durationSec: number }
   | { ok: false; message: string; hint?: string; targetTooSmall?: true };
 
 /**
@@ -26,8 +26,8 @@ export function useExportPlan(): ExportPlanState | null {
     if (load.kind !== "ready") return null;
     if (sizeDraftError) return { ok: false, message: sizeDraftError };
     try {
-      const { plan, estimatedBytes } = planOutput(load.info, { ...recipe, file: load.file });
-      return { ok: true, width: plan.width, height: plan.height, steppedDown: plan.steppedDown, estimatedBytes };
+      const { plan, estimatedBytes, durationSec } = planOutput(load.info, { ...recipe, file: load.file });
+      return { ok: true, width: plan.width, height: plan.height, steppedDown: plan.steppedDown, estimatedBytes, durationSec };
     } catch (e) {
       const d = describeExportError(e, recipe.size.kind === "target" ? recipe.size.bytes : null);
       return {

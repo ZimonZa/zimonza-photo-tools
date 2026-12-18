@@ -3,7 +3,7 @@ import { createJobQueue } from "@/lib/video/engines/job-queue";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { ExportCanceledError, TargetNotReachedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, FallbackAnswer, SamplePreview } from "@/lib/video/export";
-import { MB, type EditRecipe } from "@/lib/video/recipe";
+import { EDIT_LIMITS, MB, type EditRecipe } from "@/lib/video/recipe";
 import { createVideoStore, QUALITY_DEBOUNCE_MS, type ProbeStatus, type VideoStoreDeps } from "@/store/useVideoStore";
 
 const INFO: VideoInfo = {
@@ -183,6 +183,22 @@ describe("recipe and presets", () => {
     store.getState().choosePreset("whatsapp");
     store.getState().updateRecipe({ frame: { kind: "exact", width: 1280, height: 720, fit: "blur" } });
     expect(store.getState().presetId).toBe("custom");
+  });
+
+  test("speed is kept within EDIT_LIMITS", async () => {
+    const { store } = await ready();
+    store.getState().updateRecipe({ speed: 2 });
+    expect(store.getState().recipe.speed).toBe(2);
+    store.getState().updateRecipe({ speed: 10 });
+    expect(store.getState().recipe.speed).toBe(EDIT_LIMITS.maxSpeed);
+    store.getState().updateRecipe({ speed: 0.01 });
+    expect(store.getState().recipe.speed).toBe(EDIT_LIMITS.minSpeed);
+    store.getState().updateRecipe({ speed: Number.NaN });
+    expect(store.getState().recipe.speed).toBe(1);
+    // Other edits leave the speed alone.
+    store.getState().updateRecipe({ speed: 1.5 });
+    store.getState().updateRecipe({ muted: true });
+    expect(store.getState().recipe.speed).toBe(1.5);
   });
 
   test("rotating after a crop remaps the crop", async () => {

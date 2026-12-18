@@ -1,6 +1,6 @@
 "use client";
 
-import { Crop, Maximize2, RotateCw, Scissors, Volume2, VolumeX } from "lucide-react";
+import { Crop, Gauge, Maximize2, RotateCw, Scissors, Volume2, VolumeX } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ToolId } from "@/store/useVideoStore";
 import { cn } from "@/lib/utils";
@@ -10,6 +10,7 @@ export const TOOLS: { id: ToolId; label: string }[] = [
   { id: "crop", label: "Crop" },
   { id: "size", label: "Size" },
   { id: "rotate", label: "Rotate" },
+  { id: "speed", label: "Speed" },
   { id: "sound", label: "Sound" },
 ];
 
@@ -24,6 +25,8 @@ function ToolIcon({ id, muted }: { id: ToolId; muted: boolean }): ReactNode {
       return <Maximize2 className={cls} />;
     case "rotate":
       return <RotateCw className={cls} />;
+    case "speed":
+      return <Gauge className={cls} />;
     case "sound":
       return muted ? <VolumeX className={cls} /> : <Volume2 className={cls} />;
   }

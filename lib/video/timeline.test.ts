@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { normalizeTrim } from "@/lib/video/recipe";
-import { dragTrim, formatTime, trimOrNull, timeToX, xToTime } from "@/lib/video/timeline";
+import { dragTrim, formatTime, outputLength, trimOrNull, timeToX, xToTime } from "@/lib/video/timeline";
 
 describe("timeline", () => {
   test("time and x map both ways, clamped", () => {
@@ -62,5 +62,24 @@ describe("timeline", () => {
     expect(formatTime(8.64)).toBe("0:08.6");
     expect(formatTime(62)).toBe("1:02.0");
     expect(formatTime(725.3)).toBe("12:05.3");
+  });
+});
+
+describe("outputLength", () => {
+  const plain = { trim: null, speed: 1, loop: 1 };
+
+  test("the whole clip, or the trim, at speed 1 and one play", () => {
+    expect(outputLength(plain, 8)).toBe(8);
+    expect(outputLength({ ...plain, trim: { start: 2, end: 5 } }, 8)).toBe(3);
+  });
+
+  test("divides by the speed and multiplies by the plays", () => {
+    expect(outputLength({ ...plain, speed: 2 }, 8)).toBe(4);
+    expect(outputLength({ ...plain, speed: 0.5 }, 8)).toBe(16);
+    expect(outputLength({ trim: { start: 2, end: 5 }, speed: 1.5, loop: 3 }, 8)).toBeCloseTo(6, 9);
+  });
+
+  test("keeps a trim that reaches past the clip inside it", () => {
+    expect(outputLength({ ...plain, trim: { start: -1, end: 20 } }, 8)).toBe(8);
   });
 });

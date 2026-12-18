@@ -5,7 +5,7 @@ import { ImageOff } from "lucide-react";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { makeFilmstrip } from "@/lib/video/filmstrip";
 import type { TrimRange } from "@/lib/video/recipe";
-import { dragTrim, formatTime, timeToX, trimOrNull, xToTime } from "@/lib/video/timeline";
+import { dragTrim, formatTime, outputLength, timeToX, trimOrNull, xToTime } from "@/lib/video/timeline";
 import { cn } from "@/lib/utils";
 import { useVideoStore } from "@/store/useVideoStore";
 
@@ -155,6 +155,8 @@ function PlayheadMarker({ now, duration, onSeek }: { now: number; duration: numb
  */
 export function Timeline({ file, info }: { file: File; info: VideoInfo }) {
   const trim = useVideoStore((s) => s.recipe.trim);
+  const speed = useVideoStore((s) => s.recipe.speed);
+  const loop = useVideoStore((s) => s.recipe.loop);
   const currentTime = useVideoStore((s) => s.currentTime);
   const updateRecipe = useVideoStore((s) => s.updateRecipe);
   const seek = useVideoStore((s) => s.seek);
@@ -165,6 +167,9 @@ export function Timeline({ file, info }: { file: File; info: VideoInfo }) {
   const range = trim ?? { start: 0, end: duration };
   const startPct = timeToX(range.start, duration, 100);
   const endPct = timeToX(range.end, duration, 100);
+  // The handles stay in the clip's own time; speed and loop change how long the result plays.
+  const selected = range.end - range.start;
+  const plays = outputLength({ trim: range, speed, loop }, duration);
 
   const setTrim = (next: TrimRange, moved: "start" | "end") => updateRecipe({ trim: trimOrNull(next, duration, moved) });
   const seekToX = (clientX: number) => {
@@ -176,7 +181,10 @@ export function Timeline({ file, info }: { file: File; info: VideoInfo }) {
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-1">
       <div className="flex items-center justify-between px-8 text-xs tabular-nums text-muted-foreground lg:px-4">
         <span>{formatTime(range.start)}</span>
-        <span>{formatTime(range.end - range.start)} selected</span>
+        <span>
+          {formatTime(selected)} selected
+          {formatTime(plays) !== formatTime(selected) && ` · plays ${formatTime(plays)}`}
+        </span>
         <span>{formatTime(range.end)}</span>
       </div>
       <div className="px-8 lg:px-4">

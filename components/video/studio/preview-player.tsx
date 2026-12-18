@@ -250,6 +250,15 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
     if (videoRef.current) videoRef.current.muted = recipe.muted;
   }, [recipe.muted, previewUrl]);
 
+  // Speed plays at the recipe's rate with voices at their normal pitch, as the export does.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.preservesPitch = true;
+    video.defaultPlaybackRate = recipe.speed;
+    video.playbackRate = recipe.speed;
+  }, [recipe.speed, previewUrl]);
+
   // The compressed sample replaces the live picture; stop the original so its sound stops too.
   useEffect(() => {
     if (sampleUrl) videoRef.current?.pause();
