@@ -104,14 +104,28 @@ describe("describeExportError", () => {
   });
   test("cancel is silent, others are generic", () => {
     expect(describeExportError(new ExportCanceledError(), null)).toBeNull();
-    expect(describeExportError(new InvalidEditError("The fades are longer than the video."), null)).toEqual({
-      message: "The fades are longer than the video.",
-    });
-    expect(describeExportError(new ReverseTooLongError(180), null)).toEqual({
-      message: "Reverse works on up to 180 seconds of video. Trim it shorter.",
-    });
     expect(describeExportError(new Error("boom"), null)).toEqual({ message: "Something went wrong: boom" });
     expect(describeExportError("x", null)).toEqual({ message: "Something went wrong." });
+  });
+
+  test("an edit no engine can make speaks in its own words", () => {
+    // Every one is written for the user: no "Something went wrong:" in front, and no hint to repeat it.
+    for (const text of [
+      "The watermark image can't be read. Use a PNG or JPG file.",
+      "The fades are longer than the video.",
+      "Speed must be between 0.25× and 4×.",
+      "You can join up to 5 clips.",
+    ]) {
+      expect(describeExportError(new InvalidEditError(text), null)).toEqual({ message: text });
+    }
+  });
+
+  test("a reverse that's too long says the limit and how to get under it", () => {
+    expect(describeExportError(new ReverseTooLongError(180), null)).toEqual({
+      message: "Reverse works on up to 180 seconds of video.",
+      hint: "Trim the clip shorter, or turn Reverse off.",
+    });
+    expect(describeExportError(new ReverseTooLongError(60), 5_000_000)?.message).toBe("Reverse works on up to 60 seconds of video.");
   });
 });
 

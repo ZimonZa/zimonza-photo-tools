@@ -143,8 +143,12 @@ export function describeExportError(e: unknown, targetBytes: number | null): { m
   }
   if (e instanceof InvalidTrimError) return { message: "The trimmed part is too short — keep at least 0.1 seconds." };
   if (e instanceof InvalidSizeError) return { message: SIZE_TOO_SMALL };
-  // Their messages are written for the user (an edit out of range, an unreadable watermark, a long reverse).
-  if (e instanceof InvalidEditError || e instanceof ReverseTooLongError) return { message: e.message };
+  // Its messages are written for the user (an edit out of range, an unreadable watermark), each with its fix.
+  if (e instanceof InvalidEditError) return { message: e.message };
+  // The limit, then both ways under it (the error's own text, shown before export, says only "trim").
+  if (e instanceof ReverseTooLongError) {
+    return { message: `Reverse works on up to ${e.maxSec} seconds of video.`, hint: "Trim the clip shorter, or turn Reverse off." };
+  }
   if (e instanceof TargetNotReachedError) {
     const target = targetBytes === null ? "the target" : `${(targetBytes / MB).toFixed(1).replace(/\.0$/, "")} MB`;
     return {
