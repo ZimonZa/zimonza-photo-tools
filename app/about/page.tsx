@@ -1,7 +1,35 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PHOTO_TOOLS, type ToolItem } from "@/lib/formats";
+import { LICENSES } from "@/lib/licenses";
 import { VIDEO_TOOLS } from "@/lib/video-tools";
+
+const SOURCE_URL = "https://github.com/ZimonZa/zimonza-photo-tools";
+
+function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="break-words text-accent hover:underline">
+      {children}
+    </a>
+  );
+}
+
+/** A licence note with its URLs as links. */
+function NoteText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(https:\/\/\S+)/).map((part, i) =>
+        i % 2 === 1 ? (
+          <ExternalLink key={i} href={part}>
+            {part}
+          </ExternalLink>
+        ) : (
+          part
+        )
+      )}
+    </>
+  );
+}
 
 export const metadata: Metadata = {
   title: "About",
@@ -46,6 +74,30 @@ export default function AboutPage() {
       <ToolList tools={PHOTO_TOOLS} />
       <h3 className="mt-6 font-semibold">Video tools</h3>
       <ToolList tools={VIDEO_TOOLS} />
+
+      <section aria-labelledby="about-licences" className="mt-10">
+        <h2 id="about-licences" className="text-xl font-semibold">
+          Open-source licences
+        </h2>
+        <p className="mt-4 text-muted-foreground">
+          These tools are built on free, open-source software — thank you to
+          its authors. The whole site&apos;s source code is at{" "}
+          <ExternalLink href={SOURCE_URL}>{SOURCE_URL}</ExternalLink>.
+        </p>
+        <ul className="mt-4 space-y-3 text-sm">
+          {LICENSES.map((entry) => (
+            <li key={entry.name}>
+              <ExternalLink href={entry.url}>{entry.name}</ExternalLink>
+              <span className="text-muted-foreground"> — {entry.license}</span>
+              {entry.note && (
+                <p className="mt-1 leading-relaxed text-muted-foreground">
+                  <NoteText text={entry.note} />
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   );
 }

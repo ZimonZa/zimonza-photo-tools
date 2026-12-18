@@ -159,3 +159,18 @@ test.describe("video landing pages", () => {
     expect(xml).toContain("/video/mov-to-mp4/</loc>");
   });
 });
+
+test("About lists the open-source licences, with links, and the site's source", async ({ page }) => {
+  await page.goto("/about/");
+  const section = page.getByRole("region", { name: "Open-source licences" });
+  await expect(section).toBeVisible();
+  const mediabunny = section.getByRole("listitem").filter({ hasText: "mediabunny" }).first();
+  await expect(mediabunny).toContainText("MPL-2.0");
+  await expect(mediabunny.getByRole("link", { name: "mediabunny", exact: true })).toHaveAttribute("href", /^https:\/\//);
+  await expect(section.getByRole("listitem").filter({ hasText: "@ffmpeg/core" })).toContainText("GPL");
+  await expect(section.getByRole("link", { name: "https://github.com/ZimonZa/zimonza-photo-tools" })).toBeVisible();
+});
+
+test("the engine lab is gone", async ({ request }) => {
+  expect((await request.get("/video/lab/")).status()).toBe(404);
+});
