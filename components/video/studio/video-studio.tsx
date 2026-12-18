@@ -9,6 +9,7 @@ import { CropEditor } from "./crop-editor";
 import { EstimateLine } from "./estimate-line";
 import { ExportView } from "./export-view";
 import { CropPanel } from "./panels/crop-panel";
+import { EffectsPanel } from "./panels/effects-panel";
 import { RotatePanel } from "./panels/rotate-panel";
 import { SizePanel } from "./panels/size-panel";
 import { SoundPanel } from "./panels/sound-panel";
@@ -77,6 +78,8 @@ function ToolPanel({ tool }: { tool: ToolId }) {
       return <RotatePanel />;
     case "speed":
       return <SpeedPanel />;
+    case "effects":
+      return <EffectsPanel />;
     case "sound":
       return <SoundPanel />;
   }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { normalizeTrim } from "@/lib/video/recipe";
-import { dragTrim, formatTime, outputLength, trimOrNull, timeToX, xToTime } from "@/lib/video/timeline";
+import { clipToOutputTime, dragTrim, formatTime, outputLength, trimOrNull, timeToX, xToTime } from "@/lib/video/timeline";
 
 describe("timeline", () => {
   test("time and x map both ways, clamped", () => {
@@ -81,5 +81,39 @@ describe("outputLength", () => {
 
   test("keeps a trim that reaches past the clip inside it", () => {
     expect(outputLength({ ...plain, trim: { start: -1, end: 20 } }, 8)).toBe(8);
+  });
+});
+
+describe("clipToOutputTime", () => {
+  const plain = { trim: null, speed: 1, reverse: false };
+
+  test("speed 1 and no trim: the clip's own time", () => {
+    expect(clipToOutputTime(plain, 10, 0)).toBe(0);
+    expect(clipToOutputTime(plain, 10, 4.5)).toBe(4.5);
+  });
+
+  test("a trim starts the result at its start", () => {
+    expect(clipToOutputTime({ ...plain, trim: { start: 2, end: 8 } }, 10, 2)).toBe(0);
+    expect(clipToOutputTime({ ...plain, trim: { start: 2, end: 8 } }, 10, 5)).toBe(3);
+  });
+
+  test("speed 2 halves the time from the trim start", () => {
+    expect(clipToOutputTime({ ...plain, speed: 2 }, 10, 6)).toBe(3);
+    expect(clipToOutputTime({ ...plain, speed: 2, trim: { start: 2, end: 8 } }, 10, 6)).toBe(2);
+    expect(clipToOutputTime({ ...plain, speed: 0.5, trim: { start: 2, end: 8 } }, 10, 3)).toBe(2);
+  });
+
+  test("reverse plays the trim's end first", () => {
+    const rev = { ...plain, reverse: true, trim: { start: 2, end: 8 } };
+    expect(clipToOutputTime(rev, 10, 8)).toBe(0);
+    expect(clipToOutputTime(rev, 10, 2)).toBe(6);
+    expect(clipToOutputTime(rev, 10, 7)).toBe(1);
+    expect(clipToOutputTime({ ...rev, speed: 2 }, 10, 4)).toBe(2);
+  });
+
+  test("a time outside the trim counts as its nearest end", () => {
+    const trimmed = { ...plain, trim: { start: 2, end: 8 } };
+    expect(clipToOutputTime(trimmed, 10, 0)).toBe(0);
+    expect(clipToOutputTime(trimmed, 10, 9)).toBe(6);
   });
 });

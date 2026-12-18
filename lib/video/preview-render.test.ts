@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { containSize, previewCanvasSize, previewFrame } from "@/lib/video/preview-render";
+import { containSize, previewCanvasSize, previewFadeGain, previewFrame } from "@/lib/video/preview-render";
 import { BASE_RECIPE, type EditRecipe } from "@/lib/video/recipe";
 
 describe("containSize", () => {
@@ -83,5 +83,40 @@ describe("previewFrame", () => {
     const f = previewFrame(INFO, r({ trim: { start: 5, end: 5.01 } }));
     expect(f.trim).toBeNull();
     expect(f.out).toEqual({ width: 1280, height: 720 });
+  });
+});
+
+describe("previewFadeGain", () => {
+  const timing = { trim: null, speed: 1, reverse: false, loop: 1, fadeInSec: 0, fadeOutSec: 0 };
+
+  test("no fades: full brightness everywhere", () => {
+    expect(previewFadeGain(timing, 10, 0)).toBe(1);
+    expect(previewFadeGain(timing, 10, 10)).toBe(1);
+  });
+
+  test("fade in and out follow the result's time", () => {
+    const f = { ...timing, fadeInSec: 1, fadeOutSec: 2 };
+    expect(previewFadeGain(f, 10, 0)).toBe(0);
+    expect(previewFadeGain(f, 10, 0.5)).toBe(0.5);
+    expect(previewFadeGain(f, 10, 5)).toBe(1);
+    expect(previewFadeGain(f, 10, 9)).toBe(0.5);
+  });
+
+  test("speed and trim move the fades with the result", () => {
+    // Trim 2..8 at 2×: a 3 s result; clip time 3 plays at 0.5 s.
+    expect(previewFadeGain({ ...timing, speed: 2, trim: { start: 2, end: 8 }, fadeInSec: 1 }, 10, 3)).toBe(0.5);
+    // 7 plays at 2.5 s, half a second before the end.
+    expect(previewFadeGain({ ...timing, speed: 2, trim: { start: 2, end: 8 }, fadeOutSec: 1 }, 10, 7)).toBe(0.5);
+  });
+
+  test("reverse puts the fade in at the clip's end", () => {
+    const rev = { ...timing, reverse: true, fadeInSec: 1 };
+    expect(previewFadeGain(rev, 10, 10)).toBe(0);
+    expect(previewFadeGain(rev, 10, 0)).toBe(1);
+  });
+
+  test("with loops, the fade out waits for the last play", () => {
+    // Shows the first play of three: the fade out at the end of the 30 s result never reaches it.
+    expect(previewFadeGain({ ...timing, loop: 3, fadeOutSec: 1 }, 10, 9.9)).toBe(1);
   });
 });

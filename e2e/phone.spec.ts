@@ -65,7 +65,7 @@ test("390 px: no sideways scroll, Export on the top bar's only row, 44 px touch 
   expect(await name.getAttribute("title")).toBe("test-clip.mp4");
 
   // Touch targets.
-  for (const label of ["Trim", "Crop", "Size", "Rotate", "Speed", "Sound"]) {
+  for (const label of ["Trim", "Crop", "Size", "Rotate", "Speed", "Effects", "Sound"]) {
     const b = await box(toolButton(page, label));
     expect(b.width, label).toBeGreaterThanOrEqual(44);
     expect(b.height, label).toBeGreaterThanOrEqual(44);
@@ -96,7 +96,7 @@ test("every tool's sheet sits above the tool bar; the preview, estimate and No s
   await openClip(page);
   await (await openSheet(page, "Sound")).getByRole("radio", { name: "Off" }).tap();
 
-  for (const name of ["Trim", "Crop", "Size", "Rotate", "Speed", "Sound"]) {
+  for (const name of ["Trim", "Crop", "Size", "Rotate", "Speed", "Effects", "Sound"]) {
     const sheet = await openSheet(page, name);
     const s = await box(sheet);
     const tools = await box(toolBar(page));

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { FrameEdits } from "@/lib/video/frame";
 import type { Size } from "@/lib/video/geometry";
-import { drawPreviewFrame } from "@/lib/video/preview-render";
+import { drawOverlayAndFade, drawPreviewFrame } from "@/lib/video/preview-render";
 import { isBlue, isGreen, isRed, isWhite, type Rgb } from "@/lib/video/test-utils/colors";
 
 const NO_EDITS: FrameEdits = { rotate: 0, flipH: false, flipV: false, crop: null, fit: null };
@@ -123,5 +123,41 @@ describe("drawPreviewFrame", () => {
     ];
     expectAt(render(quadrants(1280, 720), { crop }, out), checks);
     expectAt(render(quadrants(640, 360), { crop }, out, { width: 1280, height: 720 }), checks);
+  });
+});
+
+describe("drawOverlayAndFade", () => {
+  /** A white `out`-sized canvas after `drawOverlayAndFade`; returns a pixel reader. */
+  function fadeWhite(gain: number, overlay: OffscreenCanvas | null = null, out: Size = { width: 64, height: 36 }) {
+    const canvas = document.createElement("canvas");
+    canvas.width = out.width;
+    canvas.height = out.height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, out.width, out.height);
+    drawOverlayAndFade(ctx, overlay, gain, out);
+    return (x: number, y: number): Rgb => {
+      const d = ctx.getImageData(x, y, 1, 1).data;
+      return [d[0], d[1], d[2]];
+    };
+  }
+
+  test("gain 1 leaves the frame, 0 makes it black, 0.5 halves it", () => {
+    expect(fadeWhite(1)(10, 10)).toEqual([255, 255, 255]);
+    expect(fadeWhite(0)(10, 10)).toEqual([0, 0, 0]);
+    const half = fadeWhite(0.5)(10, 10);
+    for (const c of half) expect(Math.abs(c - 128)).toBeLessThanOrEqual(2);
+  });
+
+  test("the overlay, drawn at the output size, is scaled onto the preview and faded with it", () => {
+    // A 640×360 overlay with a red right half, onto a 64×36 preview.
+    const overlay = new OffscreenCanvas(640, 360);
+    const o = overlay.getContext("2d")!;
+    o.fillStyle = "#f00";
+    o.fillRect(320, 0, 320, 360);
+    const px = fadeWhite(1, overlay);
+    expect(isWhite(px(10, 18))).toBe(true);
+    expect(isRed(px(54, 18))).toBe(true);
+    expect(fadeWhite(0, overlay)(54, 18)).toEqual([0, 0, 0]);
   });
 });

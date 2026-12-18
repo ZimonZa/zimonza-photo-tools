@@ -4,7 +4,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Pause, Play, VideoOff } from "lucide-react";
 import { Segmented } from "@/components/ui";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { containSize, drawPreviewFrame, previewCanvasSize, previewFrame, type PreviewFrame } from "@/lib/video/preview-render";
+import {
+  containSize,
+  drawOverlayAndFade,
+  drawPreviewFrame,
+  previewCanvasSize,
+  previewFadeGain,
+  previewFrame,
+  type PreviewFrame,
+} from "@/lib/video/preview-render";
 import { MB } from "@/lib/video/recipe";
 import { formatTime } from "@/lib/video/timeline";
 import { useVideoStore } from "@/store/useVideoStore";
@@ -72,7 +80,9 @@ export interface PreviewPlayerProps {
 
 /**
  * The live preview: a hidden `<video>` drawn onto a canvas every frame with the current edits, in
- * the export's frame, looping inside the trim. With Preview quality on, Original | Compressed
+ * the export's frame, looping inside the trim. It plays at the recipe's speed (pitch kept) and
+ * volume (up to 100 %), and draws the fades at each frame's output time; reverse shows only in the
+ * export and the compressed sample. With Preview quality on, Original | Compressed
  * switches to the store's 3-second compressed sample. The store's playhead is only set on pause,
  * on a loop back to the start, and after a seek, never per frame (each set restarts the sample).
  */
@@ -91,6 +101,7 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sampleRef = useRef<HTMLVideoElement>(null);
   const frameRef = useRef(frame);
+  const recipeRef = useRef(recipe);
   /** Seconds the `<video>` clock runs ahead of the clip's own (the file's first timestamp, in browsers that keep it). */
   const offsetRef = useRef(0);
   const lastSeekId = useRef(seekRequest.id);
@@ -111,21 +122,23 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
     if (!video || !canvas || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    drawPreviewFrame(
-      ctx,
-      video,
-      { width: video.videoWidth, height: video.videoHeight },
-      frameRef.current.edits,
-      { width: canvas.width, height: canvas.height },
-      { width: info.width, height: info.height }
-    );
-  }, [info.width, info.height]);
+    const out = { width: canvas.width, height: canvas.height };
+    const { edits, trim } = frameRef.current;
+    drawPreviewFrame(ctx, video, { width: video.videoWidth, height: video.videoHeight }, edits, out, {
+      width: info.width,
+      height: info.height,
+    });
+    // The fade at the output time this frame plays (the first play of a loop), over everything.
+    const clipTime = video.currentTime - offsetRef.current;
+    drawOverlayAndFade(ctx, null, previewFadeGain({ ...recipeRef.current, trim }, info.durationSec, clipTime), out);
+  }, [info.width, info.height, info.durationSec]);
 
   // New edits or a new canvas size: redraw now, also while paused.
   useEffect(() => {
     frameRef.current = frame;
+    recipeRef.current = recipe;
     draw();
-  }, [frame, canvasSize.width, canvasSize.height, draw]);
+  }, [frame, recipe, canvasSize.width, canvasSize.height, draw]);
 
   // Per-frame drawing and the trim loop, for the life of this source. Times here are clip time (trim time);
   // `at` / `clipTime` convert from and to the element's clock.
@@ -259,6 +272,11 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
     video.playbackRate = recipe.speed;
   }, [recipe.speed, previewUrl]);
 
+  // The browser can't play louder than the file; the export can (up to the limit).
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.volume = Math.min(1, Math.max(0, recipe.volume));
+  }, [recipe.volume, previewUrl]);
+
   // The compressed sample replaces the live picture; stop the original so its sound stops too.
   useEffect(() => {
     if (sampleUrl) videoRef.current?.pause();
@@ -363,6 +381,12 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
         {sampleUrl && <span className="text-muted-foreground">3-second sample</span>}
         {proxy && (
           <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">Low-res preview</span>
+        )}
+        {/* A <video> can't play backwards; the live preview plays forwards. */}
+        {recipe.reverse && !sampleUrl && (
+          <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+            Reverse shows in the exported file and the quality preview
+          </span>
         )}
         {/* Phones: the switch ends the first row; estimate and toggle share the second. */}
         <div className="ml-auto lg:hidden">

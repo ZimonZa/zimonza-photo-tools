@@ -67,3 +67,19 @@ export function outputLength(recipe: Pick<EditRecipe, "trim" | "speed" | "loop">
   const speed = recipe.speed > 0 ? recipe.speed : 1;
   return ((end - start) / speed) * Math.max(1, recipe.loop);
 }
+
+/**
+ * Where the frame at `clipTime` (the clip's own seconds) plays in one clip's result: after the
+ * trim, the speed and reverse, in the first play of a loop. Times outside the trim count as its
+ * nearest end.
+ */
+export function clipToOutputTime(
+  recipe: Pick<EditRecipe, "trim" | "speed" | "reverse">,
+  durationSec: number,
+  clipTime: number
+): number {
+  const { start, end } = playedRange(recipe.trim, durationSec);
+  const speed = recipe.speed > 0 ? recipe.speed : 1;
+  const t = clamp(clipTime, start, end);
+  return (recipe.reverse ? end - t : t - start) / speed;
+}
