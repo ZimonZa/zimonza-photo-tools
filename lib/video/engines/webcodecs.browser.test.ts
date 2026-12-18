@@ -99,6 +99,77 @@ describe("webcodecsEngine.encode", () => {
     expect(out.size).toBeLessThanOrEqual(1.2 * ((3_000_000 * 3) / 8));
   });
 
+  test("progress tracks encoded output", async () => {
+    const file = await makeTestClip({ seconds: 6, width: 1080, height: 1920, audio: true, noise: true });
+    const info = await probeWithMediabunny(file);
+    const reports: { ms: number; p: number }[] = [];
+    const started = performance.now();
+    await webcodecsEngine.encode(
+      job({
+        file,
+        info,
+        trim: null,
+        plan: { width: 1080, height: 1920, videoBps: 8_000_000, audioBps: 128_000, steppedDown: false },
+        onProgress: (p) => reports.push({ ms: performance.now() - started, p }),
+      })
+    );
+    const total = performance.now() - started;
+    const early = reports.filter((r) => r.p >= 0.9 && r.ms < 0.6 * total);
+    expect(early, `0.9+ reported early (total ${Math.round(total)} ms)`).toEqual([]);
+    expect(reports.at(-1)?.p).toBeGreaterThanOrEqual(0.9);
+  });
+
+  test("progress follows encoded output when the encoder lags behind the frames it was given", async () => {
+    // Like a phone's platform encoder: frames leave the WebCodecs queue at once (so nothing holds the
+    // input back), but encoded chunks come out slowly, one after another.
+    const RealEncoder = globalThis.VideoEncoder;
+    const CHUNK_MS = 25;
+    class LaggingEncoder extends RealEncoder {
+      private delivered: Promise<void> = Promise.resolve();
+      constructor(init: VideoEncoderInit) {
+        let self: LaggingEncoder | null = null;
+        super({
+          output: (chunk, meta) => {
+            const encoder = self!;
+            encoder.delivered = encoder.delivered
+              .then(() => new Promise((r) => setTimeout(r, CHUNK_MS)))
+              .then(() => init.output(chunk, meta));
+          },
+          error: init.error,
+        });
+        self = this;
+      }
+      override async flush(): Promise<void> {
+        await super.flush();
+        await this.delivered;
+      }
+    }
+    globalThis.VideoEncoder = LaggingEncoder;
+    try {
+      const file = await makeTestClip({ seconds: 3, width: 320, height: 240, audio: true });
+      const info = await probeWithMediabunny(file);
+      const reports: { ms: number; p: number }[] = [];
+      const started = performance.now();
+      await webcodecsEngine.encode(
+        job({
+          file,
+          info,
+          trim: null,
+          plan: { width: 320, height: 240, videoBps: 500_000, audioBps: 96_000, steppedDown: false },
+          onProgress: (p) => reports.push({ ms: performance.now() - started, p }),
+        })
+      );
+      const total = performance.now() - started;
+      // 90 chunks at 25 ms each: the output takes over 2 s to arrive, whatever the input does.
+      expect(total).toBeGreaterThan(2000);
+      const early = reports.filter((r) => r.p >= 0.9 && r.ms < 0.6 * total);
+      expect(early, `0.9+ reported early (total ${Math.round(total)} ms)`).toEqual([]);
+      expect(reports.at(-1)?.p).toBeGreaterThanOrEqual(0.9);
+    } finally {
+      globalThis.VideoEncoder = RealEncoder;
+    }
+  });
+
   test("aborting rejects with ExportCanceledError", async () => {
     const file = await makeTestClip({ seconds: 3, width: 640, height: 360, audio: true, noise: true });
     const info = await probeWithMediabunny(file);

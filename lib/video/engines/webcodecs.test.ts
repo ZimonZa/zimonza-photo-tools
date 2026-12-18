@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
 import type { TimelineJob, VideoInfo } from "@/lib/video/engines/types";
+import type { EncodedPacket, Output } from "mediabunny";
 import {
   checkFastEngine,
   initWithBitrateFallback,
+  watchEncodedVideo,
   type BitrateMode,
   type DeviceEncoders,
 } from "@/lib/video/engines/webcodecs";
@@ -169,5 +171,30 @@ describe("checkFastEngine", () => {
         reason: "This browser can't encode Opus audio for WebM.",
       });
     });
+  });
+});
+
+describe("watchEncodedVideo", () => {
+  test("reports each video packet's end time as the muxer receives it, and still muxes it", async () => {
+    const muxed: unknown[] = [];
+    const muxer = {
+      async addEncodedVideoPacket(track: unknown, packet: EncodedPacket, meta?: unknown) {
+        muxed.push([this === muxer, track, packet.timestamp, meta]);
+      },
+    };
+    const ends: number[] = [];
+    expect(watchEncodedVideo({ _muxer: muxer } as unknown as Output, (end) => ends.push(end))).toBe(true);
+    await muxer.addEncodedVideoPacket("t", { timestamp: 1, duration: 0.5 } as EncodedPacket, "m");
+    await muxer.addEncodedVideoPacket("t", { timestamp: 0.5, duration: 0.5 } as EncodedPacket);
+    expect(ends).toEqual([1.5, 1]);
+    expect(muxed).toEqual([
+      [true, "t", 1, "m"],
+      [true, "t", 0.5, undefined],
+    ]);
+  });
+
+  test("says so when this Mediabunny build has no muxer to watch", () => {
+    expect(watchEncodedVideo({} as unknown as Output, () => {})).toBe(false);
+    expect(watchEncodedVideo({ _muxer: {} } as unknown as Output, () => {})).toBe(false);
   });
 });
