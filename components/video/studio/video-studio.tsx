@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Container } from "@/lib/video/recipe";
@@ -19,6 +19,7 @@ import { Timeline } from "./timeline";
 import { TOOLS, ToolRail } from "./tool-rail";
 import { TopBar } from "./top-bar";
 import { PHONE_TOUCH } from "./touch";
+import { useFullScreenEditor } from "./use-full-screen-editor";
 import { useIsDesktop } from "./use-is-desktop";
 import { VideoDropzone } from "./video-dropzone";
 
@@ -49,6 +50,9 @@ export function VideoStudio({
     const tool = TOOLS.find((t) => t.id === initialTool);
     if (tool) setTool(tool.id);
   }, [initialTool, file, setTool]);
+
+  // Phones: from the first state past the dropzone the editor fills the screen (New video undoes it).
+  useFullScreenEditor(file !== null);
 
   if (load.kind === "empty") {
     return (
@@ -116,8 +120,9 @@ function EditorShell() {
   const [headerH, setHeaderH] = useState<number | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
 
-  // Fill exactly the viewport below the site header, whatever height it has (phone nav wraps to a second row).
-  useEffect(() => {
+  // Fill exactly the viewport below the site header, whatever height it has: 0 on phones, where it is
+  // hidden while a file is open. Measured before paint, so the first frame has the right height.
+  useLayoutEffect(() => {
     const header = document.querySelector("body header");
     if (!header) return;
     const measure = () => setHeaderH(Math.round(header.getBoundingClientRect().height));

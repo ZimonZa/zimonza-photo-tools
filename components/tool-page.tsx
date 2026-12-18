@@ -43,7 +43,8 @@ function FaqSection({ faqs }: { faqs: Faq[] }) {
 /**
  * A tool's landing page: title and intro, the tool, then the FAQ (with FAQPage structured data).
  * `variant="editor"` gives the tool the full page width (the video editor lays itself out edge to
- * edge) while the title and FAQ keep the page's column.
+ * edge) while the title and FAQ keep the page's column; both hide while a video is open
+ * (`data-editor-page-extra`, see `use-full-screen-editor.ts`), so the editor fits the screen.
  */
 export function ToolPage({
   title,
@@ -81,10 +82,12 @@ export function ToolPage({
         <div className="bg-glow pointer-events-none absolute inset-x-0 top-0 h-[320px] opacity-70" />
         <div className="bg-grid pointer-events-none absolute inset-x-0 top-0 h-[320px]" />
 
-        <div className="relative mx-auto max-w-6xl px-4 pt-10 sm:pt-14">{intro}</div>
+        <div data-editor-page-extra className="relative mx-auto max-w-6xl px-4 pt-10 sm:pt-14">
+          {intro}
+        </div>
         <div className="relative">{children}</div>
         {hasFaqs && (
-          <div className="relative mx-auto max-w-6xl px-4 pb-10 sm:pb-14">
+          <div data-editor-page-extra className="relative mx-auto max-w-6xl px-4 pb-10 sm:pb-14">
             <FaqSection faqs={faqs} />
           </div>
         )}

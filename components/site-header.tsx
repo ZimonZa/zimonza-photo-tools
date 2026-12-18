@@ -61,7 +61,7 @@ export function SiteHeader() {
   }, [open]);
 
   return (
-    <header className="glass relative top-0 z-40 border-x-0 border-t-0 md:sticky">
+    <header data-site-chrome className="glass relative top-0 z-40 border-x-0 border-t-0 md:sticky">
       <div className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4">
         <Link href="/" className="group flex items-center gap-2.5 font-semibold">
           <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-accent to-accent2 text-accent-foreground shadow-glow transition-shadow group-hover:shadow-glow-lg">

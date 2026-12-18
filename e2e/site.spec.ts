@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openClip, tapOrClick } from "./fixtures";
 
 /* The site around the tools: name, menus, home page, SEO pages and About. */
@@ -173,4 +173,75 @@ test("About lists the open-source licences, with links, and the site's source", 
 
 test("the engine lab is gone", async ({ request }) => {
   expect((await request.get("/video/lab/")).status()).toBe(404);
+});
+
+test.describe("the open editor", () => {
+  const box = async (loc: Locator) => (await loc.boundingBox())!;
+  const toolBar = (page: Page) => page.getByRole("navigation", { name: "Video tools" });
+  const newVideo = (page: Page) => page.getByRole("button", { name: "New video" });
+  const editing = (page: Page) => page.evaluate(() => document.documentElement.hasAttribute("data-video-editing"));
+
+  test("phones: the editor takes the whole screen; New video brings the site back", async ({ page, isMobile }) => {
+    test.skip(!isMobile, "phones only");
+    await page.goto("/video/");
+    await expect(page.getByRole("banner")).toBeVisible();
+    await openClip(page);
+
+    await expect(page.getByRole("banner")).toBeHidden();
+    await expect(page.getByRole("contentinfo")).toBeHidden();
+    expect(await editing(page)).toBe(true);
+    // The top bar at the top, the preview and the tool bar on screen, the tool bar at the bottom.
+    const height = page.viewportSize()!.height;
+    expect((await box(newVideo(page))).y).toBeLessThan(12);
+    const preview = await box(page.getByLabel("Preview", { exact: true }));
+    expect(preview.y).toBeGreaterThanOrEqual(0);
+    expect(preview.height).toBeGreaterThan(100);
+    const tools = await box(toolBar(page));
+    expect(tools.y + tools.height).toBeLessThanOrEqual(height + 0.5);
+    expect(tools.y + tools.height).toBeGreaterThan(height - 2);
+    // Nothing else on the page: it doesn't scroll.
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(height + 1);
+
+    await newVideo(page).tap();
+    await expect(page.getByText("Drop a video here")).toBeVisible();
+    await expect(page.getByRole("banner")).toBeVisible();
+    expect(await editing(page)).toBe(false);
+  });
+
+  test("phones: a landing page gives the open editor the whole screen too", async ({ page, isMobile }) => {
+    test.skip(!isMobile, "phones only");
+    await page.goto("/video/trim/");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await openClip(page);
+    await expect(page.getByRole("banner")).toBeHidden();
+    await expect(page.getByRole("heading", { level: 1 })).toBeHidden();
+    await expect(page.getByRole("heading", { name: /Frequently asked/ })).toBeHidden();
+    expect((await box(newVideo(page))).y).toBeLessThan(12);
+    const tools = await box(toolBar(page));
+    expect(tools.y + tools.height).toBeLessThanOrEqual(page.viewportSize()!.height + 0.5);
+
+    await newVideo(page).tap();
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.getByRole("banner")).toBeVisible();
+  });
+
+  test("desktop: the site header stays; a landing page's intro makes room for the editor", async ({ page, isMobile }) => {
+    test.skip(isMobile, "desktop only");
+    await page.goto("/video/trim/");
+    await openClip(page);
+    const banner = page.getByRole("banner");
+    await expect(banner).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toBeHidden();
+    // The editor sits right under the header and fits the window.
+    const head = await box(banner);
+    const top = await box(newVideo(page));
+    expect(top.y).toBeGreaterThanOrEqual(head.y + head.height - 0.5);
+    expect(top.y).toBeLessThan(head.y + head.height + 24);
+    const tools = await box(toolBar(page));
+    expect(tools.y + tools.height).toBeLessThanOrEqual(page.viewportSize()!.height + 0.5);
+
+    await newVideo(page).click();
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(banner).toBeVisible();
+  });
 });

@@ -268,3 +268,23 @@ input[type="color"]::-webkit-color-swatch {
     box-shadow: 0 0 0 12px hsl(var(--accent) / 0);
   }
 }
+
+/* ---------------------------------------------------------------- */
+/* Open video editor (`data-video-editing` on <html>, set by         */
+/* components/video/studio/use-full-screen-editor.ts)                */
+/* ---------------------------------------------------------------- */
+
+/* Below `lg` the editor takes the whole screen: no site header or footer, no page to scroll. */
+@media not all and (min-width: 1024px) {
+  html[data-video-editing] [data-site-chrome] {
+    display: none;
+  }
+  html[data-video-editing] [data-site-shell] {
+    min-height: 100dvh;
+  }
+}
+
+/* A video landing page's intro and FAQ make room for the open editor, at every size. */
+html[data-video-editing] [data-editor-page-extra] {
+  display: none;
+}
