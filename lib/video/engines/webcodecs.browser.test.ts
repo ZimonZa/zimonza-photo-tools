@@ -121,50 +121,54 @@ describe("webcodecsEngine.encode", () => {
 
   test("progress follows encoded output when the encoder lags behind the frames it was given", async () => {
     // Like a phone's platform encoder: frames leave the WebCodecs queue at once (so nothing holds the
-    // input back), but encoded chunks come out slowly, one after another.
+    // input back), but the encoded chunks only come out at the end. They are handed out one per task
+    // (MessageChannel, which background frames don't throttle the way they throttle timers).
+    // The source clip is made with the real encoder first.
+    const file = await makeTestClip({ seconds: 3, width: 320, height: 240, audio: true });
+    const info = await probeWithMediabunny(file);
     const RealEncoder = globalThis.VideoEncoder;
-    const CHUNK_MS = 25;
+    let deliveredEndSec = 0;
+    const nextTask = () =>
+      new Promise<void>((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => resolve();
+        channel.port2.postMessage(null);
+      });
     class LaggingEncoder extends RealEncoder {
-      private delivered: Promise<void> = Promise.resolve();
+      private held: [EncodedVideoChunk, EncodedVideoChunkMetadata | undefined][] = [];
+      private deliver: VideoEncoderInit["output"];
       constructor(init: VideoEncoderInit) {
         let self: LaggingEncoder | null = null;
-        super({
-          output: (chunk, meta) => {
-            const encoder = self!;
-            encoder.delivered = encoder.delivered
-              .then(() => new Promise((r) => setTimeout(r, CHUNK_MS)))
-              .then(() => init.output(chunk, meta));
-          },
-          error: init.error,
-        });
+        super({ output: (chunk, meta) => void self!.held.push([chunk, meta]), error: init.error });
         self = this;
+        this.deliver = init.output;
       }
       override async flush(): Promise<void> {
         await super.flush();
-        await this.delivered;
+        for (const [chunk, meta] of this.held.splice(0)) {
+          await nextTask();
+          deliveredEndSec = Math.max(deliveredEndSec, (chunk.timestamp + (chunk.duration ?? 0)) / 1e6);
+          this.deliver(chunk, meta);
+        }
       }
     }
     globalThis.VideoEncoder = LaggingEncoder;
     try {
-      const file = await makeTestClip({ seconds: 3, width: 320, height: 240, audio: true });
-      const info = await probeWithMediabunny(file);
-      const reports: { ms: number; p: number }[] = [];
-      const started = performance.now();
+      const reports: { p: number; deliveredEndSec: number }[] = [];
       await webcodecsEngine.encode(
         job({
           file,
           info,
           trim: null,
           plan: { width: 320, height: 240, videoBps: 500_000, audioBps: 96_000, steppedDown: false },
-          onProgress: (p) => reports.push({ ms: performance.now() - started, p }),
+          onProgress: (p) => reports.push({ p, deliveredEndSec }),
         })
       );
-      const total = performance.now() - started;
-      // 90 chunks at 25 ms each: the output takes over 2 s to arrive, whatever the input does.
-      expect(total).toBeGreaterThan(2000);
-      const early = reports.filter((r) => r.p >= 0.9 && r.ms < 0.6 * total);
-      expect(early, `0.9+ reported early (total ${Math.round(total)} ms)`).toEqual([]);
-      expect(reports.at(-1)?.p).toBeGreaterThanOrEqual(0.9);
+      // Never ahead of the output that exists (one frame of slack for a chunk without a duration).
+      const ahead = reports.filter((r) => r.p < 1 && r.p * info.durationSec > r.deliveredEndSec + 1 / 30 + 1e-6);
+      expect(ahead.slice(0, 3), `${ahead.length} reports ahead of the encoded output`).toEqual([]);
+      expect(reports.filter((r) => r.p < 1).at(-1)?.p).toBeGreaterThanOrEqual(0.9);
+      expect(reports.at(-1)?.p).toBe(1);
     } finally {
       globalThis.VideoEncoder = RealEncoder;
     }
