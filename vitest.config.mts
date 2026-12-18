@@ -33,6 +33,8 @@ export default defineConfig({
           browser: {
             enabled: true,
             headless: true,
+            // `VITEST_BROWSER_PORT` lets parallel worktrees each use their own port.
+            api: { port: Number(process.env.VITEST_BROWSER_PORT) || 63315 },
             // The installed Google Chrome ships H.264/AAC WebCodecs support; Playwright's bundled Chromium does not.
             provider: playwright({ launchOptions: { channel: "chrome" } }),
             instances: [{ browser: "chromium" }],
