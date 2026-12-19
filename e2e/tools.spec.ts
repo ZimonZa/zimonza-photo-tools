@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
-import { estimate, estimateMb, gotoStudio, isPhone, openClip, presetPicker, previewCanvas } from "./fixtures";
+import { closeSheet, estimate, estimateMb, gotoStudio, isPhone, openClip, openTool, presetPicker, previewCanvas } from "./fixtures";
 
 type Rgb = [number, number, number];
 // Colours come back approximate after lossy encoding.
@@ -20,28 +20,6 @@ function pixel(canvas: Locator, fx: number, fy: number): Promise<Rgb> {
     },
     [fx, fy] as const
   );
-}
-
-async function closeSheet(page: Page) {
-  const sheet = page.getByRole("dialog");
-  if (await sheet.count()) await sheet.getByRole("button", { name: "Done" }).tap();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-}
-
-/** Open a tool's settings: the desktop side panel, or the phone's bottom sheet. */
-async function openTool(page: Page, info: TestInfo, name: string): Promise<Locator> {
-  const button = page.getByRole("navigation", { name: "Video tools" }).getByRole("button", { name, exact: true });
-  if (isPhone(info)) {
-    await closeSheet(page);
-    await button.tap();
-    const sheet = page.getByRole("dialog", { name });
-    await expect(sheet).toBeVisible();
-    return sheet;
-  }
-  await button.click();
-  const panel = page.getByLabel("Tool settings");
-  await expect(panel.getByRole("heading", { name })).toBeVisible();
-  return panel;
 }
 
 /** Leave the current tool: phones close the sheet, computers pick Trim. */

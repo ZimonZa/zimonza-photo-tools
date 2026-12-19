@@ -3,7 +3,7 @@ import { createJobQueue } from "@/lib/video/engines/job-queue";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { ExportCanceledError, TargetNotReachedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, FallbackAnswer, SamplePreview } from "@/lib/video/export";
-import { MB, type EditRecipe } from "@/lib/video/recipe";
+import { EDIT_LIMITS, MB, type EditRecipe } from "@/lib/video/recipe";
 import { createVideoStore, QUALITY_DEBOUNCE_MS, type ProbeStatus, type VideoStoreDeps } from "@/store/useVideoStore";
 
 const INFO: VideoInfo = {
@@ -185,6 +185,40 @@ describe("recipe and presets", () => {
     expect(store.getState().presetId).toBe("custom");
   });
 
+  test("speed is kept within EDIT_LIMITS", async () => {
+    const { store } = await ready();
+    store.getState().updateRecipe({ speed: 2 });
+    expect(store.getState().recipe.speed).toBe(2);
+    store.getState().updateRecipe({ speed: 10 });
+    expect(store.getState().recipe.speed).toBe(EDIT_LIMITS.maxSpeed);
+    store.getState().updateRecipe({ speed: 0.01 });
+    expect(store.getState().recipe.speed).toBe(EDIT_LIMITS.minSpeed);
+    store.getState().updateRecipe({ speed: Number.NaN });
+    expect(store.getState().recipe.speed).toBe(1);
+    // Other edits leave the speed alone.
+    store.getState().updateRecipe({ speed: 1.5 });
+    store.getState().updateRecipe({ muted: true });
+    expect(store.getState().recipe.speed).toBe(1.5);
+  });
+
+  test("loop is a whole number of plays and volume stays within EDIT_LIMITS", async () => {
+    const { store } = await ready();
+    store.getState().updateRecipe({ loop: 3 });
+    expect(store.getState().recipe.loop).toBe(3);
+    store.getState().updateRecipe({ loop: 99 });
+    expect(store.getState().recipe.loop).toBe(EDIT_LIMITS.maxLoop);
+    store.getState().updateRecipe({ loop: 0 });
+    expect(store.getState().recipe.loop).toBe(1);
+    store.getState().updateRecipe({ loop: 2.6 });
+    expect(store.getState().recipe.loop).toBe(3);
+    store.getState().updateRecipe({ volume: 1.5 });
+    expect(store.getState().recipe.volume).toBe(1.5);
+    store.getState().updateRecipe({ volume: 9 });
+    expect(store.getState().recipe.volume).toBe(EDIT_LIMITS.maxVolume);
+    store.getState().updateRecipe({ volume: -1 });
+    expect(store.getState().recipe.volume).toBe(0);
+  });
+
   test("rotating after a crop remaps the crop", async () => {
     const { store } = await ready({ probe: async () => ({ ...INFO, width: 640, height: 360 }) });
     store.getState().updateRecipe({ crop: { left: 0, top: 0, width: 100, height: 50 } });
@@ -286,6 +320,29 @@ describe("quality sample", () => {
     expect(q.status).toBe("ready");
     expect(q.estimatedBytes).toBe(7_000_000);
     expect(q.url).not.toBeNull();
+  });
+
+  test("a timeline recipe's sample starts at the playhead's output time; a plain one at the playhead", async () => {
+    const previewSample = vi.fn(async () => sample());
+    const { store } = await ready({ previewSample });
+    // Plain: the clip time as it is.
+    store.getState().updateRecipe({ trim: { start: 10, end: 30 } });
+    store.getState().setPlayhead(20);
+    await vi.advanceTimersByTimeAsync(QUALITY_DEBOUNCE_MS);
+    expect(previewSample).toHaveBeenLastCalledWith(expect.anything(), 20, expect.anything());
+    // 2×: 10 s into the trim plays 5 s into the result.
+    store.getState().updateRecipe({ speed: 2 });
+    await vi.advanceTimersByTimeAsync(QUALITY_DEBOUNCE_MS);
+    expect(previewSample).toHaveBeenLastCalledWith(expect.anything(), 5, expect.anything());
+    // Reversed: 20 s plays 10 s before the trim's end, at 2× 5 s in; 24 s plays 3 s in.
+    store.getState().updateRecipe({ reverse: true });
+    store.getState().setPlayhead(24);
+    await vi.advanceTimersByTimeAsync(QUALITY_DEBOUNCE_MS);
+    expect(previewSample).toHaveBeenLastCalledWith(expect.anything(), 3, expect.anything());
+    // Any timeline field (here a fade) counts: speed 1, no reverse, playhead 24 is 14 s in.
+    store.getState().updateRecipe({ speed: 1, reverse: false, fadeInSec: 1 });
+    await vi.advanceTimersByTimeAsync(QUALITY_DEBOUNCE_MS);
+    expect(previewSample).toHaveBeenLastCalledWith(expect.anything(), 14, expect.anything());
   });
 
   test("a short loop keeps its sample: the playhead it already holds restarts nothing", async () => {

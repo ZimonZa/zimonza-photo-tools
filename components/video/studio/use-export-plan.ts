@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { TargetTooSmallError } from "@/lib/video/errors";
+import { InvalidEditError, ReverseTooLongError, TargetTooSmallError } from "@/lib/video/errors";
 import { describeExportError } from "@/lib/video/messages";
 import { planOutput } from "@/lib/video/plan-output";
 import { useVideoStore } from "@/store/useVideoStore";
@@ -11,7 +11,7 @@ import { useVideoStore } from "@/store/useVideoStore";
  * target MB is the problem, and the export view (which holds that field) is where to fix it.
  */
 export type ExportPlanState =
-  | { ok: true; width: number; height: number; steppedDown: boolean; estimatedBytes: number }
+  | { ok: true; width: number; height: number; steppedDown: boolean; estimatedBytes: number; durationSec: number }
   | { ok: false; message: string; hint?: string; targetTooSmall?: true };
 
 /**
@@ -26,9 +26,11 @@ export function useExportPlan(): ExportPlanState | null {
     if (load.kind !== "ready") return null;
     if (sizeDraftError) return { ok: false, message: sizeDraftError };
     try {
-      const { plan, estimatedBytes } = planOutput(load.info, { ...recipe, file: load.file });
-      return { ok: true, width: plan.width, height: plan.height, steppedDown: plan.steppedDown, estimatedBytes };
+      const { plan, estimatedBytes, durationSec } = planOutput(load.info, { ...recipe, file: load.file });
+      return { ok: true, width: plan.width, height: plan.height, steppedDown: plan.steppedDown, estimatedBytes, durationSec };
     } catch (e) {
+      // An edit out of range (reverse too long, fades longer than the video): the planner's own words are for the user.
+      if (e instanceof InvalidEditError || e instanceof ReverseTooLongError) return { ok: false, message: e.message };
       const d = describeExportError(e, recipe.size.kind === "target" ? recipe.size.bytes : null);
       return {
         ok: false,

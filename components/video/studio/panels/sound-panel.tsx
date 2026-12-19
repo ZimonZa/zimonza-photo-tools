@@ -2,6 +2,8 @@
 
 import { useRef, type KeyboardEvent } from "react";
 import { Volume2, VolumeX, type LucideIcon } from "lucide-react";
+import { Slider } from "@/components/ui";
+import { EDIT_LIMITS } from "@/lib/video/recipe";
 import { cn } from "@/lib/utils";
 import { useVideoStore } from "@/store/useVideoStore";
 
@@ -10,10 +12,14 @@ const OPTIONS: { label: "On" | "Off"; muted: boolean; icon: LucideIcon }[] = [
   { label: "Off", muted: true, icon: VolumeX },
 ];
 
-/** Sound: On | Off as two large options (a radio group), so a muted export is never a surprise. */
+/**
+ * Sound: On | Off as two large options (a radio group), so a muted export is never a surprise.
+ * While On (and the clip has sound), a Volume slider: 100 % = unchanged, above it louder.
+ */
 export function SoundPanel() {
   const load = useVideoStore((s) => s.load);
   const muted = useVideoStore((s) => s.recipe.muted);
+  const volume = useVideoStore((s) => s.recipe.volume);
   const updateRecipe = useVideoStore((s) => s.updateRecipe);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const hasAudio = load.kind === "ready" ? load.info.hasAudio : true;
@@ -74,6 +80,20 @@ export function SoundPanel() {
             ? "The exported video keeps its sound."
             : "This video has no sound to keep."}
       </p>
+      {!muted && hasAudio && (
+        <div className="space-y-2 pt-2">
+          <Slider
+            label="Volume"
+            min={0}
+            max={EDIT_LIMITS.maxVolume * 100}
+            step={10}
+            value={Math.round(volume * 100)}
+            display={`${Math.round(volume * 100)}%`}
+            onChange={(pct) => pct !== Math.round(volume * 100) && updateRecipe({ volume: pct / 100 })}
+          />
+          <p className="text-xs text-muted-foreground">Above 100 % is limited so it doesn&apos;t crackle.</p>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,13 +1,16 @@
 /**
- * Live preview drawing: the engines' rotate → flip H → flip V → crop → fit, one frame at a time.
- * `previewFrame` and `previewCanvasSize` are pure; drawing needs a browser (OffscreenCanvas).
+ * Live preview drawing: the engines' rotate → flip H → flip V → crop → fit, then the overlay and
+ * the fade, one frame at a time. `previewFrame`, `previewCanvasSize` and `previewFadeGain` are
+ * pure; drawing needs a browser (OffscreenCanvas).
  */
+import { fadeGain } from "@/lib/video/compose-plan";
 import { createBlurFitter } from "@/lib/video/engines/blur-fit";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { resolveFrame, type CropRect, type FitMode, type FrameEdits, type OutputFrame } from "@/lib/video/frame";
 import { capLongSide, displaySize, type Size } from "@/lib/video/geometry";
 import { planOutput } from "@/lib/video/plan-output";
 import { normalizeTrim, type EditRecipe, type TrimRange } from "@/lib/video/recipe";
+import { clipToOutputTime, outputLength } from "@/lib/video/timeline";
 
 type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -168,5 +171,30 @@ export function drawPreviewFrame(
     ctx.drawImage(pic, (out.width - w) / 2, (out.height - h) / 2, w, h);
   } else {
     ctx.drawImage(pic, 0, 0, out.width, out.height);
+  }
+}
+
+/** What the fade needs to know: the played range (`trim`), the timing edits and the fade lengths. */
+export type FadeTiming = Pick<EditRecipe, "trim" | "speed" | "reverse" | "loop" | "fadeInSec" | "fadeOutSec">;
+
+/**
+ * The fade's gain (0..1) for the frame at `clipTime`, at the output time it plays in the result
+ * (the first play of a loop), with the engines' `fadeGain`. Pass the trim that plays.
+ */
+export function previewFadeGain(timing: FadeTiming, clipDurationSec: number, clipTime: number): number {
+  if (timing.fadeInSec <= 0 && timing.fadeOutSec <= 0) return 1;
+  const at = clipToOutputTime(timing, clipDurationSec, clipTime);
+  return fadeGain(at, outputLength(timing, clipDurationSec), timing.fadeInSec, timing.fadeOutSec);
+}
+
+/**
+ * After `drawPreviewFrame`: the overlay (drawn once at the output size) scaled onto `out`, then the
+ * fade as black over everything, like the composer: `gain` 1 leaves the frame as it is.
+ */
+export function drawOverlayAndFade(ctx: Context2D, overlay: CanvasImageSource | null, gain: number, out: Size): void {
+  if (overlay) ctx.drawImage(overlay, 0, 0, out.width, out.height);
+  if (gain < 1) {
+    ctx.fillStyle = `rgba(0,0,0,${1 - Math.max(0, gain)})`;
+    ctx.fillRect(0, 0, out.width, out.height);
   }
 }

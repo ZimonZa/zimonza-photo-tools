@@ -9,9 +9,12 @@ import { CropEditor } from "./crop-editor";
 import { EstimateLine } from "./estimate-line";
 import { ExportView } from "./export-view";
 import { CropPanel } from "./panels/crop-panel";
+import { EffectsPanel } from "./panels/effects-panel";
 import { RotatePanel } from "./panels/rotate-panel";
 import { SizePanel } from "./panels/size-panel";
 import { SoundPanel } from "./panels/sound-panel";
+import { SpeedPanel } from "./panels/speed-panel";
+import { TextPanel } from "./panels/text-panel";
 import { TrimPanel } from "./panels/trim-panel";
 import { PreviewPlayer } from "./preview-player";
 import { Timeline } from "./timeline";
@@ -74,6 +77,12 @@ function ToolPanel({ tool }: { tool: ToolId }) {
       return <SizePanel />;
     case "rotate":
       return <RotatePanel />;
+    case "speed":
+      return <SpeedPanel />;
+    case "effects":
+      return <EffectsPanel />;
+    case "text":
+      return <TextPanel />;
     case "sound":
       return <SoundPanel />;
   }
@@ -182,7 +191,8 @@ function EditorShell() {
 
       {!desktop && <EstimateLine className="min-h-10 shrink-0 px-3 py-1" />}
 
-      <div ref={railRef} className="shrink-0 lg:col-start-1 lg:row-start-2">
+      {/* min-h-0: the rail may not grow its grid row past the screen; it scrolls inside itself instead. */}
+      <div ref={railRef} className="shrink-0 lg:col-start-1 lg:row-start-2 lg:min-h-0">
         <ToolRail active={tool} muted={muted} sheetOpen={desktop ? undefined : sheetOpen} onSelect={selectTool} />
       </div>
 

@@ -4,7 +4,8 @@ import { isMobileDevice } from "@/lib/video/estimate";
 import { remapCrop } from "@/lib/video/frame";
 import { describeExportError, describeStudioStatus } from "@/lib/video/messages";
 import { applyPreset, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
-import { BASE_RECIPE, MB, type EditRecipe } from "@/lib/video/recipe";
+import { BASE_RECIPE, EDIT_LIMITS, isTimelineRecipe, MB, type EditRecipe } from "@/lib/video/recipe";
+import { clipToOutputTime } from "@/lib/video/timeline";
 import type {
   ExportOptions,
   ExportResult,
@@ -19,7 +20,7 @@ export const QUALITY_DEBOUNCE_MS = 1000;
 
 const DEFAULT_TARGET_MB = 10;
 
-export type ToolId = "trim" | "crop" | "size" | "rotate" | "sound";
+export type ToolId = "trim" | "crop" | "size" | "rotate" | "speed" | "effects" | "text" | "sound";
 
 /** What a probe reports while it reads a file the fast reader can't: the switch to ffmpeg's reader and its download. */
 export type ProbeStatus = Extract<ExportStatus, { phase: "probe-fallback" | "loading-engine" }>;
@@ -109,7 +110,8 @@ export interface VideoState {
   reset(): void;
   /**
    * Edit the recipe by hand; marks the preset Custom. Rotate/flip changes keep an existing crop on the
-   * same picture area. A target size set here (the export view) becomes `targetMb` too.
+   * same picture area. A target size set here (the export view) becomes `targetMb` too. Timeline
+   * edits (speed, loop, volume) are kept within `EDIT_LIMITS`.
    */
   updateRecipe(patch: Partial<RecipeEdits>): void;
   choosePreset(id: PresetId): void;
@@ -175,6 +177,18 @@ function describeProbeError(e: unknown): string {
   return e instanceof Error && e.message ? e.message : "Couldn't read this video.";
 }
 
+const clampTo = (n: number, lo: number, hi: number, fallback: number) =>
+  Number.isFinite(n) ? Math.min(Math.max(n, lo), hi) : fallback;
+
+/** The timeline edits in `patch` kept within `EDIT_LIMITS`; other fields pass through. */
+function withinLimits(patch: Partial<RecipeEdits>): Partial<RecipeEdits> {
+  const out = { ...patch };
+  if (out.speed !== undefined) out.speed = clampTo(out.speed, EDIT_LIMITS.minSpeed, EDIT_LIMITS.maxSpeed, BASE_RECIPE.speed);
+  if (out.loop !== undefined) out.loop = Math.round(clampTo(out.loop, 1, EDIT_LIMITS.maxLoop, BASE_RECIPE.loop));
+  if (out.volume !== undefined) out.volume = clampTo(out.volume, 0, EDIT_LIMITS.maxVolume, BASE_RECIPE.volume);
+  return out;
+}
+
 /** Build the editor store. Tests pass fake deps. */
 export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<VideoState>> {
   let sampleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -217,6 +231,16 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       return load.kind === "ready" ? { ...recipe, file: load.file } : null;
     };
 
+    /**
+     * Where the sample starts: a timeline recipe's sample is placed in output time (where the
+     * playhead's frame plays in the result), a plain recipe's in clip time.
+     */
+    const sampleTime = (recipe: EditRecipe): number => {
+      const { load, playhead } = get();
+      if (load.kind !== "ready" || !isTimelineRecipe(recipe)) return playhead;
+      return clipToOutputTime(recipe, load.info.durationSec, playhead);
+    };
+
     const runSample = async () => {
       const recipe = fullRecipe();
       if (!recipe || !get().quality.enabled || get().exportState.kind === "running" || previewSuspended) return;
@@ -226,7 +250,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       set((s) => ({ quality: { ...s.quality, status: "working" } }));
       let preview: SamplePreview | null = null;
       try {
-        preview = await deps.previewSample(recipe, get().playhead, { signal: controller.signal });
+        preview = await deps.previewSample(recipe, sampleTime(recipe), { signal: controller.signal });
       } catch {
         preview = null;
       }
@@ -363,7 +387,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
 
       updateRecipe(patch) {
         const { recipe, load } = get();
-        const next: RecipeEdits = { ...recipe, ...patch };
+        const next: RecipeEdits = { ...recipe, ...withinLimits(patch) };
         const turned =
           next.rotate !== recipe.rotate || next.flipH !== recipe.flipH || next.flipV !== recipe.flipV;
         if (turned && next.crop && patch.crop === undefined && (load.kind === "ready" || load.kind === "preparing-preview")) {

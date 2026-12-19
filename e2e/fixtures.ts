@@ -150,6 +150,32 @@ export async function estimateMb(page: Page): Promise<number> {
   return Number(/≈ ([\d.]+) MB/.exec(text)![1]);
 }
 
+/** Close the phone's open tool sheet (Done), if one is open. */
+export async function closeSheet(page: Page) {
+  const sheet = page.getByRole("dialog");
+  if (await sheet.count()) await sheet.getByRole("button", { name: "Done" }).tap();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+}
+
+/**
+ * Open a tool's settings: the desktop side panel, or the phone's bottom sheet (closing
+ * any other first). Returns the panel or the sheet.
+ */
+export async function openTool(page: Page, info: TestInfo, name: string): Promise<Locator> {
+  const button = page.getByRole("navigation", { name: "Video tools" }).getByRole("button", { name, exact: true });
+  if (isPhone(info)) {
+    await closeSheet(page);
+    await button.tap();
+    const sheet = page.getByRole("dialog", { name });
+    await expect(sheet).toBeVisible();
+    return sheet;
+  }
+  await button.click();
+  const panel = page.getByLabel("Tool settings");
+  await expect(panel.getByRole("heading", { name })).toBeVisible();
+  return panel;
+}
+
 /** A tap on the phone project, a click on the desktop one. */
 export async function tapOrClick(loc: Locator, info: TestInfo): Promise<void> {
   if (isPhone(info)) await loc.tap();

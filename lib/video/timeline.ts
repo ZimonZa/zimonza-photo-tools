@@ -1,5 +1,5 @@
 /** Timeline math for the trim editor. Times are seconds, x is pixels along the track. */
-import type { TrimRange } from "@/lib/video/recipe";
+import type { EditRecipe, TrimRange } from "@/lib/video/recipe";
 
 /** Shortest trim the handles can be dragged to, in seconds. */
 const MIN_TRIM = 0.1;
@@ -53,4 +53,33 @@ export function formatTime(sec: number): string {
   const minutes = Math.floor(tenths / 600);
   const seconds = ((tenths % 600) / 10).toFixed(1).padStart(4, "0");
   return `${minutes}:${seconds}`;
+}
+
+/** The part of a clip that plays: the trim kept inside the clip, or the whole clip. */
+function playedRange(trim: TrimRange | null, durationSec: number): TrimRange {
+  const start = clamp(trim?.start ?? 0, 0, durationSec);
+  return { start, end: clamp(trim?.end ?? durationSec, start, durationSec) };
+}
+
+/** Length in seconds of one clip's result: the played range divided by the speed, times the plays. */
+export function outputLength(recipe: Pick<EditRecipe, "trim" | "speed" | "loop">, durationSec: number): number {
+  const { start, end } = playedRange(recipe.trim, durationSec);
+  const speed = recipe.speed > 0 ? recipe.speed : 1;
+  return ((end - start) / speed) * Math.max(1, recipe.loop);
+}
+
+/**
+ * Where the frame at `clipTime` (the clip's own seconds) plays in one clip's result: after the
+ * trim, the speed and reverse, in the first play of a loop. Times outside the trim count as its
+ * nearest end.
+ */
+export function clipToOutputTime(
+  recipe: Pick<EditRecipe, "trim" | "speed" | "reverse">,
+  durationSec: number,
+  clipTime: number
+): number {
+  const { start, end } = playedRange(recipe.trim, durationSec);
+  const speed = recipe.speed > 0 ? recipe.speed : 1;
+  const t = clamp(clipTime, start, end);
+  return (recipe.reverse ? end - t : t - start) / speed;
 }
