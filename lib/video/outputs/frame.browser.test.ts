@@ -105,7 +105,9 @@ describe("grabFrame", () => {
   test("a merged clip of another shape shows at clip 1's size", async () => {
     const red = await makeTestClip({ seconds: 1, width: 320, height: 180, audio: false, pattern: "solid-red" });
     const tall = await redThenBlue({ width: 180, height: 320 });
-    const recipe = recipeOf(red, { moreClips: [{ file: tall, trim: null, crop: null }] });
+    // The crop keeps the blurred fit off Mediabunny's same-size test encode (see SMALLER).
+    const crop = { left: 0, top: 0, width: 180, height: 300 };
+    const recipe = recipeOf(red, { moreClips: [{ file: tall, trim: null, crop }] });
     const inFirst = await grabFrame(recipe, 0.5, "jpeg");
     const inSecond = await grabFrame(recipe, 2.5, "jpeg");
     expect(inSecond).toMatchObject({ width: 256, height: 144 });
