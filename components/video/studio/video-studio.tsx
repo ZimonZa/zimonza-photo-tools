@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useVideoStore, type ToolId } from "@/store/useVideoStore";
+import type { Container } from "@/lib/video/recipe";
+import { useVideoStore, type ToolId, type VideoIntent } from "@/store/useVideoStore";
 import { BottomSheet } from "./bottom-sheet";
 import { CropEditor } from "./crop-editor";
 import { EstimateLine } from "./estimate-line";
@@ -21,13 +22,40 @@ import { Timeline } from "./timeline";
 import { TOOLS, ToolRail } from "./tool-rail";
 import { TopBar } from "./top-bar";
 import { PHONE_TOUCH } from "./touch";
+import { useFullScreenEditor } from "./use-full-screen-editor";
 import { useIsDesktop } from "./use-is-desktop";
 import { VideoDropzone } from "./video-dropzone";
 
-/** Client root of the /video editor: dropzone while empty, the editor shell once a file is open. */
-export function VideoStudio() {
+/**
+ * Client root of the /video editor: dropzone while empty, the editor shell once a file is open.
+ * A landing page (`/video/<tool>`) passes the tool to open on, checked against the rail's tools so
+ * ones added later work, and its intent and output format, which the store keeps for the next file.
+ */
+export function VideoStudio({
+  initialTool,
+  intent,
+  container,
+}: {
+  initialTool?: string;
+  intent?: VideoIntent;
+  container?: Container;
+}) {
   const load = useVideoStore((s) => s.load);
   const reset = useVideoStore((s) => s.reset);
+  const setTool = useVideoStore((s) => s.setTool);
+  const setEntry = useVideoStore((s) => s.setEntry);
+  const file = load.kind === "empty" ? null : load.file;
+
+  useEffect(() => setEntry({ intent: intent ?? null, container: container ?? null }), [intent, container, setEntry]);
+
+  // On mount, and again for each new file (opening one starts on Trim), pick the page's tool.
+  useEffect(() => {
+    const tool = TOOLS.find((t) => t.id === initialTool);
+    if (tool) setTool(tool.id);
+  }, [initialTool, file, setTool]);
+
+  // Phones: from the first state past the dropzone the editor fills the screen (New video undoes it).
+  useFullScreenEditor(file !== null);
 
   if (load.kind === "empty") {
     return (
@@ -101,8 +129,9 @@ function EditorShell() {
   const [headerH, setHeaderH] = useState<number | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
 
-  // Fill exactly the viewport below the site header, whatever height it has (phone nav wraps to a second row).
-  useEffect(() => {
+  // Fill exactly the viewport below the site header, whatever height it has: 0 on phones, where it is
+  // hidden while a file is open. Measured before paint, so the first frame has the right height.
+  useLayoutEffect(() => {
     const header = document.querySelector("body header");
     if (!header) return;
     const measure = () => setHeaderH(Math.round(header.getBoundingClientRect().height));

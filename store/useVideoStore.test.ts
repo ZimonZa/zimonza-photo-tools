@@ -885,3 +885,34 @@ describe("superseded work", () => {
     expect(answers).toEqual(["cancel", "continue"]);
   });
 });
+
+describe("page entry", () => {
+  test("setEntry stores the page's intent and container; reset and a new file keep it", async () => {
+    const { store } = await ready();
+    expect(store.getState().entry).toEqual({ intent: null, container: null });
+    store.getState().setEntry({ intent: "compress", container: null });
+    expect(store.getState().entry).toEqual({ intent: "compress", container: null });
+    store.getState().reset();
+    expect(store.getState().entry).toEqual({ intent: "compress", container: null });
+    await store.getState().openFile(file("b.mp4"));
+    expect(store.getState().entry).toEqual({ intent: "compress", container: null });
+  });
+
+  test("a file opened from a format page gets the page's container; without one it stays MP4", async () => {
+    const store = createVideoStore(makeDeps().deps);
+    store.getState().setEntry({ intent: "convert", container: "webm" });
+    await store.getState().openFile(file());
+    expect(store.getState().recipe.container).toBe("webm");
+    expect(store.getState().presetId).toBe("custom");
+
+    // A hand edit sticks until the next file, which starts from the page's container again.
+    store.getState().updateRecipe({ container: "mp4" });
+    expect(store.getState().recipe.container).toBe("mp4");
+    await store.getState().openFile(file("b.mp4"));
+    expect(store.getState().recipe.container).toBe("webm");
+
+    store.getState().setEntry({ intent: null, container: null });
+    await store.getState().openFile(file("c.mp4"));
+    expect(store.getState().recipe.container).toBe("mp4");
+  });
+});

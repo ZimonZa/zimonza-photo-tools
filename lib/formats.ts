@@ -60,7 +60,7 @@ export const ACCEPTED_INPUT = {
   "image/vnd.microsoft.icon": [".ico"],
 } as const;
 
-/** Tool routes used by the header nav and home grid. */
+/** Tool routes used by the header menus, home grid and footer (see `VIDEO_TOOLS` in `lib/video-tools.ts` for video). */
 export interface ToolItem {
   href: string;
   title: string;
@@ -68,7 +68,7 @@ export interface ToolItem {
   description: string;
 }
 
-export const TOOLS: ToolItem[] = [
+export const PHOTO_TOOLS: ToolItem[] = [
   {
     href: "/resize",
     title: "Image Resizer",

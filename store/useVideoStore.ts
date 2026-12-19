@@ -4,7 +4,7 @@ import { isMobileDevice } from "@/lib/video/estimate";
 import { remapCrop } from "@/lib/video/frame";
 import { describeExportError, describeStudioStatus } from "@/lib/video/messages";
 import { applyPreset, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
-import { BASE_RECIPE, EDIT_LIMITS, isTimelineRecipe, MB, type EditRecipe } from "@/lib/video/recipe";
+import { BASE_RECIPE, EDIT_LIMITS, isTimelineRecipe, MB, type Container, type EditRecipe } from "@/lib/video/recipe";
 import { clipToOutputTime } from "@/lib/video/timeline";
 import type {
   ExportOptions,
@@ -21,6 +21,15 @@ export const QUALITY_DEBOUNCE_MS = 1000;
 const DEFAULT_TARGET_MB = 10;
 
 export type ToolId = "trim" | "crop" | "size" | "rotate" | "speed" | "effects" | "text" | "sound";
+
+/** What a video landing page (`/video/<tool>`) asks the editor to do with the file. */
+export type VideoIntent = "compress" | "merge" | "split" | "gif" | "mp3" | "frame" | "convert";
+
+/** The page the editor was opened from: its intent and output format, both optional. */
+export interface VideoEntry {
+  intent: VideoIntent | null;
+  container: Container | null;
+}
 
 /** What a probe reports while it reads a file the fast reader can't: the switch to ffmpeg's reader and its download. */
 export type ProbeStatus = Extract<ExportStatus, { phase: "probe-fallback" | "loading-engine" }>;
@@ -105,6 +114,8 @@ export interface VideoState {
    * the estimate line shows it and Export stays disabled.
    */
   sizeDraftError: string | null;
+  /** The landing page's intent and format. Opening a file applies the format; `reset` keeps it. */
+  entry: VideoEntry;
 
   openFile(file: File): Promise<void>;
   reset(): void;
@@ -118,6 +129,8 @@ export interface VideoState {
   setTargetMb(mb: number): void;
   setSizeDraftError(message: string | null): void;
   setTool(t: ToolId): void;
+  /** The editor's page says what it is for (set on mount, for the next file opened). */
+  setEntry(entry: VideoEntry): void;
   /**
    * The player reports where the video paused or looped. Use `seek` to move the video. The time it
    * already holds changes nothing, so a short loop wrapping to its start keeps its quality sample.
@@ -320,12 +333,16 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       ...clipDefaults(),
       seekRequest: { time: 0, id: 0 },
       quality: initialQuality(!deps.isMobile()),
+      entry: { intent: null, container: null },
 
       async openFile(file) {
         releaseClip();
         const run = loadRun;
+        const defaults = clipDefaults();
+        const { container } = get().entry;
         set({
-          ...clipDefaults(),
+          ...defaults,
+          ...(container ? { recipe: { ...defaults.recipe, container } } : {}),
           load: { kind: "probing", file, statusText: null },
           quality: initialQuality(get().quality.enabled, get().quality.mode),
         });
@@ -421,6 +438,8 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       setSizeDraftError: (sizeDraftError) => set({ sizeDraftError }),
 
       setTool: (tool) => set({ tool }),
+
+      setEntry: (entry) => set({ entry }),
 
       setPlayhead(t) {
         if (t === get().playhead) return;
