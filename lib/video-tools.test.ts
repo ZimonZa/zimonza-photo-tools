@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { VIDEO_PAGE_TOOL_IDS, VIDEO_TOOL_PAGES, VIDEO_TOOLS } from "./video-tools";
+import { HOME_VIDEO_TOOLS, VIDEO_PAGE_TOOL_IDS, VIDEO_TOOL_PAGES, VIDEO_TOOLS } from "./video-tools";
 
 describe("VIDEO_TOOLS", () => {
   it("lists the editor first, then every tool, in menu order", () => {
@@ -34,6 +34,11 @@ describe("VIDEO_TOOLS", () => {
       expect(tool.title.length).toBeGreaterThan(0);
       expect(tool.description.length).toBeGreaterThan(0);
     }
+  });
+
+  it("gives the home page eight real tools (a renamed href fails here, not in the prerender)", () => {
+    expect(HOME_VIDEO_TOOLS).toHaveLength(8);
+    for (const tool of HOME_VIDEO_TOOLS) expect(VIDEO_TOOLS).toContain(tool);
   });
 });
 
@@ -100,5 +105,56 @@ describe("VIDEO_TOOL_PAGES", () => {
       expect(page.faqs.length, page.slug).toBeLessThanOrEqual(4);
       expect(page.faqs.some((f) => /stays on your (phone|device|computer)|never (leaves?|uploaded)/i.test(f.a)), page.slug).toBe(true);
     }
+  });
+
+  describe("names the editor's real controls", () => {
+    const page = (slug: string) => VIDEO_TOOL_PAGES.find((p) => p.slug === slug)!;
+    const copyOf = (slug: string) => {
+      const p = page(slug);
+      return [p.description, p.intro, ...p.faqs.flatMap((f) => [f.q, f.a])].join("\n");
+    };
+    const sentences = (text: string) => text.split(/(?<=[.?!])\s+|\n/);
+    const all = VIDEO_TOOL_PAGES.map((p) => copyOf(p.slug)).join("\n");
+
+    it("fades live in the Effects tool, not the Sound tool", () => {
+      // Statements only: a question ("Can I fade the sound?") is answered by the sentence after it.
+      for (const p of VIDEO_TOOL_PAGES) {
+        const statements = [p.description, p.intro, ...p.faqs.map((f) => f.a)].join("\n");
+        for (const s of sentences(statements)) {
+          if (/fade/i.test(s) && (p.tool === "sound" || /Sound tool/.test(s))) expect(s, p.slug).toMatch(/Effects tool/);
+        }
+      }
+    });
+
+    it("text and logo go on a 3×3 position grid, not anywhere", () => {
+      expect(all).not.toMatch(/\banywhere on\b|place it anywhere/i);
+      expect(copyOf("text")).toMatch(/3×3/);
+      expect(copyOf("text")).toMatch(/Width, Opacity and Position/);
+    });
+
+    it("reverse is the Play backwards switch and loop the Plays stepper, both in the Effects tool", () => {
+      expect(all).not.toMatch(/turn on (Reverse|Loop)\b/i);
+      for (const slug of ["reverse", "loop"]) expect(copyOf(slug), slug).toMatch(/Effects tool/);
+      expect(copyOf("reverse")).toMatch(/Play backwards/);
+      expect(copyOf("reverse")).toMatch(/Set Plays/);
+      expect(copyOf("loop")).toMatch(/Plays/);
+    });
+
+    it("speed has presets and a Speed slider; volume a Volume slider; merge + Add clip", () => {
+      expect(copyOf("speed")).toMatch(/preset/i);
+      expect(copyOf("speed")).toMatch(/Speed slider/);
+      for (const slug of ["mute", "volume"]) expect(copyOf(slug), slug).toMatch(/Volume slider/);
+      expect(copyOf("merge")).toMatch(/\+ Add clip/);
+      expect(copyOf("merge")).toMatch(/move them left (and|or) right/i);
+    });
+
+    it("split, save frame and MP3 use the export's and the dialog's own labels", () => {
+      expect(copyOf("split")).toMatch(/Split into parts/);
+      expect(copyOf("split")).toMatch(/WhatsApp Status \(\d+ s\)/);
+      expect(copyOf("split")).toMatch(/Download all \(ZIP\)/);
+      expect(copyOf("frame")).toMatch(/press Save frame/i);
+      expect(copyOf("frame")).toMatch(/Edit in photo tools/);
+      expect(copyOf("to-mp3")).toMatch(/Quality/);
+    });
   });
 });

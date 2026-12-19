@@ -1,5 +1,6 @@
 import type { Faq } from "@/components/tool-page";
 import type { ToolItem } from "@/lib/formats";
+import { PLATFORM_LIMITS } from "@/lib/video/presets";
 import { EDIT_LIMITS, type Container } from "@/lib/video/recipe";
 import type { VideoIntent } from "@/store/useVideoStore";
 
@@ -9,7 +10,7 @@ export const VIDEO_TOOLS: ToolItem[] = [
     href: "/video",
     title: "Video Editor",
     short: "Editor",
-    description: "Every video tool in one editor: trim, crop, resize, sound, then export.",
+    description: "Every video tool in one editor: trim, merge, crop, resize, speed, text and sound, then export.",
   },
   {
     href: "/video/compress",
@@ -87,7 +88,7 @@ export const VIDEO_TOOLS: ToolItem[] = [
     href: "/video/volume",
     title: "Change Video Volume",
     short: "Volume",
-    description: "Make a video louder or quieter, with optional fades.",
+    description: "Make a video louder or quieter with the Volume slider.",
   },
   {
     href: "/video/text",
@@ -154,6 +155,7 @@ export interface VideoToolPage {
 const L = EDIT_LIMITS;
 const MAX_VOLUME_PCT = L.maxVolume * 100;
 const REVERSE_MAX_MIN = L.reverseMaxSec / 60;
+const STATUS_SEC = PLATFORM_LIMITS.whatsappStatusSeconds;
 
 export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
   {
@@ -215,7 +217,7 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
     title: "Merge Videos Online — Join Clips into One, Free",
     description: `Join up to ${L.maxClips} clips into one video in the order you choose, trimming each one first. Free and private: nothing is uploaded.`,
     h1: "Merge Videos into One",
-    intro: `Add up to ${L.maxClips} clips with the + on the timeline, drag them into order, and trim each one so only the good parts stay. They play one after another in a single video. Clips filmed in different sizes are fitted into one frame, with a crop or a blurred background.`,
+    intro: `Add up to ${L.maxClips} clips with + Add clip on the timeline. Drag them into order or move them left and right, and trim and crop each one so only the good parts stay. They play one after another in a single video. Clips filmed in different sizes are fitted into one frame: choose Crop to fill or Blurred background in the Size tool.`,
     tool: "trim",
     intent: "merge",
     faqs: [
@@ -225,11 +227,11 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       },
       {
         q: "Can I merge a portrait video with a landscape one?",
-        a: "Yes. All clips are fitted into one frame size. Choose crop to fill to cover the frame, or a blurred background to keep each clip whole.",
+        a: "Yes. All clips are fitted into one frame size. In the Size tool, choose Crop to fill to cover the frame, or Blurred background to keep each clip whole.",
       },
       {
         q: "Do the other edits apply to every clip?",
-        a: "Trim and crop are set per clip. Speed, text, sound, size and the other edits apply to the whole merged video.",
+        a: "Trim and crop are set per clip: select a clip on the timeline, then trim or crop it. Speed, effects, text, sound and size apply to the whole merged video.",
       },
       { q: "Are my videos uploaded?", a: "No. The clips are joined in your browser and never leave your device." },
     ],
@@ -275,7 +277,7 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       },
       {
         q: "Can I crop a landscape video to portrait for Reels?",
-        a: "Yes. Choose 9:16 and slide the box over the subject. To keep the whole picture instead, use a blurred background in the Size tool.",
+        a: "Yes. Choose 9:16 and slide the box over the subject. To keep the whole picture instead, choose Blurred background in the Size tool.",
       },
       {
         q: "Does cropping lower the quality?",
@@ -291,7 +293,7 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       "Convert videos to MP4 or WebM in your browser. Works with iPhone MOV, MKV, AVI, WMV, 3GP and more. Free and private: your video is never uploaded.",
     h1: "Convert Any Video to MP4",
     intro:
-      "Some videos won't play on every phone, TV or website. Drop yours, whether it's an iPhone MOV, MKV, AVI, WMV, FLV, 3GP or WebM, and save it as an MP4 (H.264 video with AAC sound), the format that plays almost everywhere, or as WebM for the web.",
+      "Some videos won't play on every phone, TV or website. Drop yours, whether it's an iPhone MOV, MKV, AVI, WMV, FLV, 3GP or WebM, and save it as an MP4 (H.264 video with AAC sound), the format that plays almost everywhere, or as WebM for the web. You pick the format in the export.",
     tool: "size",
     intent: "convert",
     faqs: [
@@ -317,16 +319,16 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       "Remove the sound from any video in one tap and save it as a silent MP4. Free, private and done in your browser, so your video is never uploaded.",
     h1: "Remove Sound from a Video",
     intro:
-      "Background noise, music you can't use, or a private conversation? Turn the sound off and the saved video has no audio track at all. You can still trim, crop and resize it before you save.",
+      "Background noise, music you can't use, or a private conversation? Open the Sound tool, set Sound to Off, and the saved video has no audio track at all. You can still trim, crop and resize it before you save.",
     tool: "sound",
     faqs: [
       {
         q: "How do I remove the audio from a video?",
-        a: "Drop the video, open the Sound tool and turn the sound off. Export, and the new video has no sound track.",
+        a: "Drop the video, open the Sound tool and set Sound to Off. Export, and the new video has no sound track.",
       },
       {
         q: "Can I just make it quieter instead?",
-        a: `Yes. The same Sound tool sets the volume anywhere from silent to ${MAX_VOLUME_PCT}%, with fade in and fade out.`,
+        a: `Yes. In the same Sound tool, drag the Volume slider anywhere from 0 to ${MAX_VOLUME_PCT}%. Fades in and out are in the Effects tool.`,
       },
       {
         q: "Does muting make the file smaller?",
@@ -338,14 +340,14 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
   {
     slug: "volume",
     title: "Change Video Volume — Make a Video Louder or Quieter",
-    description: `Make a quiet video louder, up to ${MAX_VOLUME_PCT}%, or turn down a loud one, with fade in and fade out. Free and private, in your browser, no upload.`,
+    description: `Make a quiet video louder, up to ${MAX_VOLUME_PCT}%, or turn a loud one down with the Volume slider. Free and private, in your browser, no upload.`,
     h1: "Change the Volume of a Video",
-    intro: `Is the voice too quiet or the music too loud? Set the volume anywhere from silent to ${MAX_VOLUME_PCT}% and listen in the preview. The loudest peaks are kept from crackling, and you can fade the sound in and out together with the picture.`,
+    intro: `Is the voice too quiet or the music too loud? Open the Sound tool and drag the Volume slider anywhere from 0 to ${MAX_VOLUME_PCT}%. Above 100% the loudest peaks are limited so the sound doesn't crackle. The preview plays at most the original loudness; the saved video gets the full boost. To fade in and out, use Fade in and Fade out in the Effects tool.`,
     tool: "sound",
     faqs: [
       {
         q: "How much louder can I make a video?",
-        a: `Up to ${MAX_VOLUME_PCT}% of the original volume. Quiet recordings also get louder background noise, so listen in the preview first.`,
+        a: `Up to ${MAX_VOLUME_PCT}% of the original volume, with the Volume slider in the Sound tool. Quiet recordings also get louder background noise, so listen to the saved video before you share it.`,
       },
       {
         q: "Will boosting the volume make it crackle?",
@@ -353,7 +355,7 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       },
       {
         q: "Can I fade the sound in and out?",
-        a: `Yes. Fades of ${L.minFadeSec} to ${L.maxFadeSec} seconds bring the sound and the picture in from black and out to black together.`,
+        a: `Yes, in the Effects tool: set Fade in and Fade out from ${L.minFadeSec} to ${L.maxFadeSec} seconds, and the sound and the picture fade in from black and out to black together.`,
       },
       { q: "Is my video uploaded?", a: "No. The sound is changed in your browser and the video never leaves your device." },
     ],
@@ -363,12 +365,12 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
     title: "Change Video Speed — Speed Up or Slow Down a Video",
     description: `Speed a video up to ${L.maxSpeed}× or slow it down to ${L.minSpeed}×, and voices keep their natural pitch. Free, private and done in your browser.`,
     h1: "Speed Up or Slow Down a Video",
-    intro: `Turn a long clip into a quick time-lapse, or slow a moment down to see it properly. Choose any speed from ${L.minSpeed}× to ${L.maxSpeed}×. The sound keeps its normal pitch, so voices don't turn into chipmunks or growls.`,
+    intro: `Turn a long clip into a quick time-lapse, or slow a moment down to see it properly. Tap a preset from ${L.minSpeed}× to ${L.maxSpeed}×, or drag the Speed slider to any speed in between. Voices keep their normal pitch, so they don't turn into chipmunks or growls.`,
     tool: "speed",
     faqs: [
       {
         q: "How fast or slow can a video go?",
-        a: `Anywhere from ${L.minSpeed}× to ${L.maxSpeed}×. At 2× a one-minute clip lasts 30 seconds; at 0.5× it lasts two minutes.`,
+        a: `Anywhere from ${L.minSpeed}× to ${L.maxSpeed}×: tap a preset, or fine-tune with the Speed slider. At 2× a one-minute clip lasts 30 seconds; at 0.5× it lasts two minutes.`,
       },
       {
         q: "Does the voice sound strange when sped up?",
@@ -386,12 +388,12 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
     title: "Reverse Video — Play a Clip Backwards Online, Free",
     description: `Make a video play backwards, with its sound reversed too or turned off. Works for clips up to ${REVERSE_MAX_MIN} minutes, free, in your browser. No upload.`,
     h1: "Reverse a Video",
-    intro: `Water flowing uphill, a jump in reverse, a cake that un-bakes itself: drop a clip and play it backwards. The sound is reversed too, or you can turn it off. Reverse works on up to ${REVERSE_MAX_MIN} minutes of video, so trim a longer one to the part you want first.`,
+    intro: `Water flowing uphill, a jump in reverse, a cake that un-bakes itself: drop a clip and turn on Play backwards in the Effects tool. The sound plays backwards too, or you can set Sound to Off in the Sound tool. Reverse works on up to ${REVERSE_MAX_MIN} minutes of video, so trim a longer one to the part you want first.`,
     tool: "effects",
     faqs: [
       {
         q: "How do I reverse a video?",
-        a: "Drop the video, turn on Reverse in the editor's effects, check the preview and export.",
+        a: "Drop the video, open the Effects tool and turn on Play backwards, then export. The live preview still plays forwards; the reversed result shows in the quality preview and the saved file.",
       },
       {
         q: "Is there a length limit?",
@@ -399,7 +401,7 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       },
       {
         q: "Can I reverse a clip and loop it?",
-        a: "Yes. Turn on Loop as well, and the reversed clip repeats as many times as you choose.",
+        a: `Yes. Set Plays in the Effects tool, and the reversed clip repeats that many times (up to ${L.maxLoop}).`,
       },
       { q: "Is my video uploaded?", a: "No. Reversing happens in your browser and the video never leaves your device." },
     ],
@@ -409,12 +411,12 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
     title: "Loop Video — Repeat a Clip Several Times, Free",
     description: `Repeat a short clip up to ${L.maxLoop} times in one video, ready for Status, Stories or a slideshow. Free and private, in your browser, no upload.`,
     h1: "Loop a Video",
-    intro: `A short clip over before anyone notices? Make it play 2 to ${L.maxLoop} times in a row in one file. It works well for Status updates, Stories and background videos that should last longer.`,
+    intro: `A short clip over before anyone notices? In the Effects tool, set Plays from 2 to ${L.maxLoop}, and the clip repeats that many times in a row in one file. It works well for Status updates, Stories and background videos that should last longer.`,
     tool: "effects",
     faqs: [
       {
         q: "How many times can a video repeat?",
-        a: `From 2 to ${L.maxLoop} plays in one video. The saved file is that many times longer.`,
+        a: `Set Plays from 2 to ${L.maxLoop} (1 plays it once). The saved file is that many times longer.`,
       },
       {
         q: "Can I make a GIF that loops instead?",
@@ -458,13 +460,13 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
     description:
       "Cut a long video into equal parts, such as Status-length clips, and download them one by one or all together as a ZIP. Free, private, no upload.",
     h1: "Split a Video into Parts",
-    intro: `Some apps only take short clips. Choose a part length, such as the WhatsApp Status length, or any number of seconds from ${L.minSplitSec} up, and the video is saved as several parts in order. Download them one at a time or all together as a ZIP.`,
+    intro: `Some apps only take short clips. In the export, set Split into parts to WhatsApp Status (${STATUS_SEC} s) or Custom, any number of seconds from ${L.minSplitSec} up, and the video is saved as several parts in order. Download each part, or get them all with Download all (ZIP).`,
     tool: "trim",
     intent: "split",
     faqs: [
       {
         q: "How long can each part be?",
-        a: `You choose: the WhatsApp Status length, or your own number of seconds (at least ${L.minSplitSec}). The last part holds whatever is left.`,
+        a: `You choose under Split into parts: WhatsApp Status (${STATUS_SEC} s), or Custom with your own number of seconds (at least ${L.minSplitSec}). The last part holds whatever is left.`,
       },
       {
         q: "Can each part fit under a size limit?",
@@ -472,7 +474,7 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       },
       {
         q: "How do I get all the parts at once?",
-        a: "Use Download all to get one ZIP file with every part, named in order.",
+        a: "Use Download all (ZIP) to get one ZIP file with every part, named in order. Where your browser can share files, each part also has a Share button.",
       },
       { q: "Is my video uploaded?", a: "No. The parts are made in your browser and the video stays on your device." },
     ],
@@ -484,7 +486,7 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       "Make an animated GIF from a video in your browser. Trim the moment, pick the frame rate and width, and get a GIF that loops forever. No upload.",
     h1: "Convert a Video to GIF",
     intro:
-      "Trim your clip to the moment you want, then save it as an animated GIF that loops forever. Pick a frame rate and a width; the editor warns you before a GIF gets too large to share easily.",
+      "Trim your clip to the moment you want, then choose GIF in the export and save an animated GIF that loops forever. Pick a frame rate and a width; the editor warns you before a GIF gets too large to share easily.",
     tool: "size",
     intent: "gif",
     faqs: [
@@ -510,17 +512,17 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       "Save the sound of a video as an MP3: a song, a voice note or a talk. Trim it first if you like. Free and private, in your browser, with no upload.",
     h1: "Extract Audio from a Video as MP3",
     intro:
-      "Want just the sound? Drop the video, trim it to the part you need, and save the audio as an MP3 that plays on any phone, computer or car stereo. The volume and fades you set in the editor are applied too.",
+      "Want just the sound? Drop the video, trim it to the part you need, choose MP3 in the export, and save the audio as an MP3 that plays on any phone, computer or car stereo. The volume from the Sound tool and the fades from the Effects tool are applied too.",
     tool: "sound",
     intent: "mp3",
     faqs: [
       {
         q: "What quality is the MP3?",
-        a: "You choose in the export: a smaller file, or better sound for music.",
+        a: "You pick the Quality in the export: the lower setting for a smaller file, the higher one for music.",
       },
       {
         q: "Why can't I make an MP3?",
-        a: "If the sound is turned off in the editor, turn it back on. A video recorded without sound has nothing to save.",
+        a: "If Sound is set to Off in the Sound tool, turn it back on. A video recorded without sound has nothing to save.",
       },
       {
         q: "Can I cut the audio first?",
@@ -535,12 +537,12 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
     description:
       "Put a caption, a title or your logo on a video. Pick the size, colour and position, with an optional box behind the text. Free, private, no upload.",
     h1: "Add Text or a Watermark to a Video",
-    intro: `Type a caption of up to ${L.maxTextLength} characters, pick its size and colour, add a box behind it to keep it readable, and place it anywhere on the picture. You can also add your logo as a watermark, with its own size and transparency.`,
+    intro: `Type a caption of up to ${L.maxTextLength} characters, pick its size and colour, turn on the background box to keep it readable, and put it in one of nine spots on the 3×3 position grid: a corner, the middle of an edge, or the centre. You can also add your logo as a watermark, with its own Width, Opacity and Position.`,
     tool: "text",
     faqs: [
       {
         q: "Can I add my logo as a watermark?",
-        a: "Yes. Add a PNG or JPG image, then set its size, opacity and position. A PNG with a transparent background looks best.",
+        a: "Yes. Use Add logo to pick a PNG or JPG, then set its Width, Opacity and Position on the same 3×3 grid as the text. A PNG with a transparent background looks best.",
       },
       {
         q: "Does the text stay for the whole video?",
@@ -560,13 +562,13 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       "Grab the perfect moment from a video and save it as a JPG or PNG photo, or open it in the photo tools to crop and resize. Free, private, no upload.",
     h1: "Save a Frame from a Video",
     intro:
-      "Missed the photo but got the video? Move along the timeline to the exact moment, then save that frame as a JPG or PNG. Or send it straight to the photo tools to crop, resize or compress it.",
+      "Missed the photo but got the video? Move along the timeline to the exact moment, press Save frame and choose JPG or PNG to download it. Or choose Edit in photo tools to crop, resize or compress it straight away.",
     tool: "trim",
     intent: "frame",
     faqs: [
       {
         q: "How do I pick the exact frame?",
-        a: "Play the video and pause near the moment, then move along the timeline to the frame you want before saving.",
+        a: "Play the video and pause near the moment, move along the timeline to the frame you want, then press Save frame.",
       },
       {
         q: "What size is the saved photo?",
@@ -624,7 +626,7 @@ export const VIDEO_TOOL_PAGES: VideoToolPage[] = [
       },
       {
         q: "Is the sound kept?",
-        a: "Yes. The sound is converted to AAC, which every MP4 player supports. Turn it off in the Sound tool if you don't want it.",
+        a: "Yes. The sound is converted to AAC, which every MP4 player supports. Set Sound to Off in the Sound tool if you don't want it.",
       },
       {
         q: "Can I make the file smaller at the same time?",

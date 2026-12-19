@@ -48,7 +48,7 @@ const FEATURES = [
   {
     icon: Zap,
     title: "Instant & free",
-    body: "No sign-up, no watermarks, no limits. Works straight from the browser.",
+    body: "No sign-up, no watermarks. Works straight from the browser.",
   },
   {
     icon: Sparkles,

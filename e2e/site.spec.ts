@@ -50,7 +50,8 @@ test.describe("desktop menus", () => {
     await expect(photoPanel).toBeVisible();
     await expect(panel).toBeHidden();
     await expect(photoPanel.getByRole("link", { name: "Image Resizer" })).toBeVisible();
-    await page.mouse.click(1200, 700); // empty page, away from the panel
+    const { width, height } = page.viewportSize()!;
+    await page.mouse.click(width - 40, height - 60); // empty page, away from the panel
     await expect(photoPanel).toBeHidden();
   });
 
@@ -85,7 +86,7 @@ test.describe("phone menus", () => {
     for (const link of await videoRow.getByRole("link").all()) {
       expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
   });
 });
 
@@ -121,6 +122,17 @@ test.describe("video landing pages", () => {
     await expect(page.getByRole("heading", { name: /Frequently asked/ })).toBeVisible();
     await expect(page.locator("dl dt").first()).toBeVisible();
     await expect(canonical(page)).toHaveAttribute("href", /\/video\/merge\/$/);
+  });
+
+  test("/video/merge/'s social cards carry its own title and description", async ({ page }) => {
+    await page.goto("/video/merge/");
+    const meta = (attr: string, key: string) => page.locator(`meta[${attr}="${key}"]`);
+    const ogTitle = await meta("property", "og:title").getAttribute("content");
+    const description = await meta("name", "description").getAttribute("content");
+    expect(ogTitle).toMatch(/^Merge Videos/);
+    await expect(meta("name", "twitter:card")).toHaveAttribute("content", "summary");
+    await expect(meta("name", "twitter:title")).toHaveAttribute("content", ogTitle!);
+    await expect(meta("name", "twitter:description")).toHaveAttribute("content", description!);
   });
 
   test("/video/speed/ has a working dropzone", async ({ page }) => {
@@ -167,7 +179,13 @@ test("About lists the open-source licences, with links, and the site's source", 
   const mediabunny = section.getByRole("listitem").filter({ hasText: "mediabunny" }).first();
   await expect(mediabunny).toContainText("MPL-2.0");
   await expect(mediabunny.getByRole("link", { name: "mediabunny", exact: true })).toHaveAttribute("href", /^https:\/\//);
-  await expect(section.getByRole("listitem").filter({ hasText: "@ffmpeg/core" })).toContainText("GPL");
+  const ffmpegCore = section.getByRole("listitem").filter({ hasText: "@ffmpeg/core" });
+  await expect(ffmpegCore).toContainText("GPL");
+  // A full stop after a URL in a note is not part of the link.
+  await expect(ffmpegCore.getByRole("link", { name: "https://github.com/FFmpeg/FFmpeg", exact: true })).toHaveAttribute(
+    "href",
+    "https://github.com/FFmpeg/FFmpeg"
+  );
   await expect(section.getByRole("link", { name: "https://github.com/ZimonZa/zimonza-photo-tools" })).toBeVisible();
 });
 
@@ -244,4 +262,21 @@ test.describe("the open editor", () => {
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     await expect(banner).toBeVisible();
   });
+
+  test("desktop: a file opened on a scrolled page starts at the top, under the header", async ({ page, isMobile }) => {
+    test.skip(isMobile, "desktop only");
+    await page.goto("/video/trim/");
+    // Down to the FAQ (instant: the page scrolls smoothly by default).
+    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
+    await openClip(page);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    const head = await box(page.getByRole("banner"));
+    expect((await box(newVideo(page))).y).toBeGreaterThanOrEqual(head.y + head.height - 0.5);
+  });
+});
+
+test("the logo link has a name at every width", async ({ page }) => {
+  await page.goto("/about/");
+  await expect(page.getByRole("banner").getByRole("link", { name: /ZimonZa Photo & Video Tools.*home/i })).toBeVisible();
 });

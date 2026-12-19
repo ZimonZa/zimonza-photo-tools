@@ -14,11 +14,11 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
   );
 }
 
-/** A licence note with its URLs as links. */
+/** A licence note with its URLs as links (a full stop or comma after a URL stays text). */
 function NoteText({ text }: { text: string }) {
   return (
     <>
-      {text.split(/(https:\/\/\S+)/).map((part, i) =>
+      {text.split(/(https:\/\/\S+?)(?=[.,;:]?(?:\s|$))/).map((part, i) =>
         i % 2 === 1 ? (
           <ExternalLink key={i} href={part}>
             {part}

@@ -29,4 +29,13 @@ describe("LICENSES", () => {
     expect(note("@ffmpeg/core")).toContain("https://github.com/FFmpeg/FFmpeg");
     expect(note("@ffmpeg/core")).toContain("https://github.com/ffmpegwasm/ffmpeg.wasm");
   });
+
+  it("names the version of the GPL engine the site serves, and links the licence texts", () => {
+    const note = (name: string) => LICENSES.find((l) => l.name === name)?.note ?? "";
+    const { version } = readJson("node_modules/@ffmpeg/core/package.json");
+    expect(note("@ffmpeg/core")).toContain(`Version ${version}`);
+    expect(note("@ffmpeg/core")).toContain("https://www.gnu.org/licenses/old-licenses/gpl-2.0.html");
+    expect(note("libheif-js")).toContain("https://www.gnu.org/licenses/lgpl-3.0.html");
+    expect(note("@mediabunny/aac-encoder")).toContain("https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html");
+  });
 });

@@ -48,12 +48,9 @@ export const metadata: Metadata = {
     description:
       "Resize, crop, convert and compress photos, and edit videos, in your browser. Private and free.",
   },
-  twitter: {
-    card: "summary",
-    title: "ZimonZa Photo & Video Tools",
-    description:
-      "Resize, crop, convert and compress photos, and edit videos, in your browser. Private and free.",
-  },
+  // Card type only: Next fills each page's twitter:title/description from its own openGraph. A title
+  // or description here would replace every page's with the site's.
+  twitter: { card: "summary" },
 };
 
 export default function RootLayout({

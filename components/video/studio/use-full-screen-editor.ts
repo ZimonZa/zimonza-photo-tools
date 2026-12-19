@@ -14,13 +14,16 @@ const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : us
 /**
  * While `active` (a file is open, in any state past the dropzone), mark `<html>` with
  * `VIDEO_EDITING_ATTR`; clear it when the file is closed and on unmount. It is set before paint,
- * so the editor's first frame already has its final height.
+ * so the editor's first frame already has its final height. The page also scrolls to the top: on a
+ * desktop landing page the intro collapses but the footer stays, so a scroll offset from reading the
+ * FAQ would otherwise leave the editor's top bar under the sticky header.
  */
 export function useFullScreenEditor(active: boolean): void {
   useIsomorphicLayoutEffect(() => {
     if (!active) return;
     const root = document.documentElement;
     root.setAttribute(VIDEO_EDITING_ATTR, "");
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" }); // not the page's smooth scrolling
     return () => root.removeAttribute(VIDEO_EDITING_ATTR);
   }, [active]);
 }
