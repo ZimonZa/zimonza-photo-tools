@@ -1,11 +1,22 @@
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { isMobileDevice } from "@/lib/video/estimate";
-import { remapCrop } from "@/lib/video/frame";
+import { remapCrop, type CropRect } from "@/lib/video/frame";
 import { describeExportError, describeStudioStatus } from "@/lib/video/messages";
 import { applyPreset, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
-import { BASE_RECIPE, EDIT_LIMITS, isTimelineRecipe, MB, type Container, type EditRecipe } from "@/lib/video/recipe";
-import { clipToOutputTime } from "@/lib/video/timeline";
+import {
+  BASE_RECIPE,
+  clipsOf,
+  EDIT_LIMITS,
+  isTimelineRecipe,
+  MB,
+  withClips,
+  type ClipEdit,
+  type Container,
+  type EditRecipe,
+  type TrimRange,
+} from "@/lib/video/recipe";
+import { clipPlacement, clipToOutputTime, indexAfterMove, moveItem } from "@/lib/video/timeline";
 import type {
   ExportOptions,
   ExportResult,
@@ -41,6 +52,30 @@ export type LoadState =
   | { kind: "preparing-preview"; file: File; info: VideoInfo }
   | { kind: "ready"; file: File; info: VideoInfo; previewUrl: string | null; proxy: boolean }
   | { kind: "error"; file: File; message: string };
+
+/** Where a clip after the first stands: being read, its preview being made, ready, or unusable. */
+export type ClipStatus = "probing" | "preparing-preview" | "ready" | "error";
+
+/** One of clips 2..n of a merge, read like `openFile`. Its file, trim and crop are in `recipe.moreClips`. */
+export interface ClipState {
+  /** Unique within the store: the clip strip's key. */
+  id: number;
+  file: File;
+  /** Null until the clip has been read (and when it couldn't be). */
+  info: VideoInfo | null;
+  status: ClipStatus;
+  /** What the preview plays: the file itself, or a low-res copy when `proxy`; null when neither plays. */
+  proxyUrl: string | null;
+  proxy: boolean;
+  /** Why the clip can't be used, in plain words; null unless `status` is "error". */
+  error: string | null;
+}
+
+/** Any clip, clip 1 included, in play order with its own trim and crop (see `orderedClips`). */
+export interface OrderedClip extends ClipState {
+  trim: TrimRange | null;
+  crop: CropRect | null;
+}
 
 export type ExportState =
   | { kind: "idle" }
@@ -116,9 +151,34 @@ export interface VideoState {
   sizeDraftError: string | null;
   /** The landing page's intent and format. Opening a file applies the format; `reset` keeps it. */
   entry: VideoEntry;
+  /** Clips 2..n of a merge in play order, in step with `recipe.moreClips`. Clip 1 is `load`. */
+  clips: ClipState[];
+  /** Clip 1's id (the others carry theirs). */
+  firstClipId: number;
+  /** The clip the Trim and Crop tools edit and the preview shows: its index in play order, 0 = clip 1. */
+  activeClip: number;
 
   openFile(file: File): Promise<void>;
   reset(): void;
+  /**
+   * Add clips after the last one and read each like `openFile`, one after another. Files past
+   * `EDIT_LIMITS.maxClips` clips in all are left out; one that isn't a video or can't be read gets a
+   * plain error on its own clip. Needs clip 1 to be ready.
+   */
+  addClips(files: File[]): Promise<void>;
+  /** Remove a clip (index in play order), stopping its reading and revoking its preview. Never the last clip, nor clip 1 while clip 2 isn't ready. */
+  removeClip(index: number): void;
+  /**
+   * Move a clip to another place in play order; its trim and crop go with it, and the selection stays
+   * on the clip it was on. Clip 1 can move too, as long as the clip that becomes first is ready.
+   */
+  moveClip(from: number, to: number): void;
+  /** Make a clip the active one; the playhead goes to the start of its trim (its own time). */
+  selectClip(index: number): void;
+  /** The active clip's trim (null = the whole clip); marks the preset Custom like any edit. */
+  setTrim(trim: TrimRange | null): void;
+  /** The active clip's crop, in its display px after the turn; marks the preset Custom like any edit. */
+  setCrop(crop: CropRect | null): void;
   /**
    * Edit the recipe by hand; marks the preset Custom. Rotate/flip changes keep an existing crop on the
    * same picture area. A target size set here (the export view) becomes `targetMb` too. Timeline
@@ -190,6 +250,61 @@ function describeProbeError(e: unknown): string {
   return e instanceof Error && e.message ? e.message : "Couldn't read this video.";
 }
 
+const NOT_A_VIDEO = "That file isn't a video.";
+
+/** False only when the browser says the file is something else; a file with no type (or a generic one) gets read. */
+function mayBeVideo(file: File): boolean {
+  return file.type === "" || file.type === "application/octet-stream" || file.type.startsWith("video/");
+}
+
+type ClipsSlice = Pick<VideoState, "load" | "recipe" | "clips" | "firstClipId">;
+
+/** Every clip in play order with its own trim and crop: clip 1 (from `load`), then `clips`. Empty until clip 1 is ready. */
+export function orderedClips(s: ClipsSlice): OrderedClip[] {
+  if (s.load.kind !== "ready") return [];
+  const { file, info, previewUrl, proxy } = s.load;
+  const edits = clipsOf({ ...s.recipe, file });
+  const first: ClipState = { id: s.firstClipId, file, info, status: "ready", proxyUrl: previewUrl, proxy, error: null };
+  return [first, ...s.clips].map((clip, i) => ({ ...clip, trim: edits[i]?.trim ?? null, crop: edits[i]?.crop ?? null }));
+}
+
+/** The clip the Trim and Crop tools edit and the preview shows; null until clip 1 is ready. */
+export function activeClipOf(s: ClipsSlice & Pick<VideoState, "activeClip">): OrderedClip | null {
+  return orderedClips(s)[s.activeClip] ?? null;
+}
+
+/** Whether `moveClip(from, to)` would move anything: both in range, and the clip that ends up first is ready. */
+export function canMoveClip(clips: readonly Pick<ClipState, "status">[], from: number, to: number): boolean {
+  if (from === to || !clips[from] || !clips[to]) return false;
+  const first = to === 0 ? from : from === 0 ? 1 : 0;
+  return clips[first].status === "ready";
+}
+
+/** Whether `removeClip(index)` would remove it: never the only clip, nor clip 1 while clip 2 isn't ready. */
+export function canRemoveClip(clips: readonly Pick<ClipState, "status">[], index: number): boolean {
+  if (clips.length < 2 || !clips[index]) return false;
+  return index !== 0 || clips[1].status === "ready";
+}
+
+/** What `planOutput` needs for the whole video, or why it can't be planned yet (a clip still being read, or unreadable). */
+export type PlanInputs =
+  | { ready: true; info: VideoInfo; recipe: EditRecipe; moreInfos: VideoInfo[] }
+  | { ready: false; message: string };
+
+/** The planner's inputs for every clip in order; null until clip 1 is ready. */
+export function planInputsOf(s: Pick<VideoState, "load" | "recipe" | "clips">): PlanInputs | null {
+  if (s.load.kind !== "ready") return null;
+  const waiting = s.clips.findIndex((c) => c.status !== "ready" || !c.info);
+  if (waiting >= 0) {
+    const n = waiting + 2;
+    return s.clips[waiting].status === "error"
+      ? { ready: false, message: `Clip ${n} can't be read. Remove it to export.` }
+      : { ready: false, message: `Reading clip ${n}…` };
+  }
+  const moreInfos = s.clips.map((c) => c.info).filter((info): info is VideoInfo => info !== null);
+  return { ready: true, info: s.load.info, recipe: { ...s.recipe, file: s.load.file }, moreInfos };
+}
+
 const clampTo = (n: number, lo: number, hi: number, fallback: number) =>
   Number.isFinite(n) ? Math.min(Math.max(n, lo), hi) : fallback;
 
@@ -215,6 +330,9 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
   let fallbackResolve: ((answer: FallbackAnswer) => void) | null = null;
   let seekId = 0;
   let previewSuspended = false;
+  let nextClipId = 1;
+  /** Reading of clips 2..n still going on, by clip id (a probe, then maybe a proxy). */
+  const clipWork = new Map<number, AbortController>();
 
   const initialQuality = (enabled: boolean, mode: QualityState["mode"] = "original"): QualityState => ({
     enabled,
@@ -239,19 +357,24 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       if (url) deps.revoke(url);
     };
 
+    /** The whole video's recipe, once every clip is ready. */
     const fullRecipe = (): EditRecipe | null => {
-      const { load, recipe } = get();
-      return load.kind === "ready" ? { ...recipe, file: load.file } : null;
+      const inputs = planInputsOf(get());
+      return inputs?.ready ? inputs.recipe : null;
     };
 
     /**
      * Where the sample starts: a timeline recipe's sample is placed in output time (where the
-     * playhead's frame plays in the result), a plain recipe's in clip time.
+     * playhead's frame, in the active clip, plays in the result), a plain recipe's in clip time.
      */
     const sampleTime = (recipe: EditRecipe): number => {
-      const { load, playhead } = get();
-      if (load.kind !== "ready" || !isTimelineRecipe(recipe)) return playhead;
-      return clipToOutputTime(recipe, load.info.durationSec, playhead);
+      const { playhead, activeClip } = get();
+      const clips = orderedClips(get());
+      const active = clips[activeClip];
+      if (!active?.info || !isTimelineRecipe(recipe)) return playhead;
+      const timeline = clips.map((c) => ({ trim: c.trim, durationSec: c.info?.durationSec ?? 0 }));
+      const { offsetSec } = clipPlacement(timeline, recipe, activeClip);
+      return offsetSec + clipToOutputTime({ ...recipe, trim: active.trim }, active.info.durationSec, playhead);
     };
 
     const runSample = async () => {
@@ -307,16 +430,127 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       probeAbort = null;
       proxyAbort?.abort();
       proxyAbort = null;
+      clipWork.forEach((work) => work.abort());
+      clipWork.clear();
       stopSample();
-      const { load, quality, exportState } = get();
+      const { load, quality, exportState, clips } = get();
       if (load.kind === "ready" && load.previewUrl) deps.revoke(load.previewUrl);
+      for (const clip of clips) if (clip.proxyUrl) deps.revoke(clip.proxyUrl);
       if (quality.url) deps.revoke(quality.url);
       if (exportState.kind === "done") deps.revoke(exportState.url);
     };
 
+    /** Stop reading one clip (clip 1 has nothing left to read) and revoke its preview. */
+    const releaseOne = (clip: OrderedClip) => {
+      clipWork.get(clip.id)?.abort();
+      clipWork.delete(clip.id);
+      if (clip.proxyUrl) deps.revoke(clip.proxyUrl);
+    };
+
+    /** The playhead at the start of `clip`'s trim, its own time. */
+    const playheadAtStart = (clip: OrderedClip): Pick<VideoState, "playhead" | "currentTime"> => {
+      const t = clip.trim?.start ?? 0;
+      return { playhead: t, currentTime: t };
+    };
+
+    /**
+     * Store `ordered` (all clips, the first of them ready) as clip 1 (`load` and the recipe's
+     * file/trim/crop) and clips 2..n, with `active` the active index. A new active clip starts at its
+     * trim's start.
+     */
+    const commitOrder = (ordered: OrderedClip[], active: number) => {
+      const [first, ...rest] = ordered;
+      const info = first?.info;
+      if (!info) return;
+      const before = activeClipOf(get());
+      const next = ordered[active];
+      set((s) => {
+        const { file: _file, ...recipe } = withClips(
+          { ...s.recipe, file: first.file },
+          ordered.map((c): ClipEdit => ({ file: c.file, trim: c.trim, crop: c.crop }))
+        );
+        return {
+          load: { kind: "ready", file: first.file, info, previewUrl: first.proxyUrl, proxy: first.proxy },
+          firstClipId: first.id,
+          clips: rest.map(({ trim: _trim, crop: _crop, ...clip }) => clip),
+          recipe,
+          activeClip: active,
+          ...(next && next.id !== before?.id ? playheadAtStart(next) : {}),
+        };
+      });
+      scheduleSample();
+    };
+
+    /** Read clip `id` like `openFile` reads clip 1: probe, then play it directly or make a proxy. Stops when the clip goes. */
+    const readClip = async (id: number, file: File, run: number) => {
+      const alive = () => run === loadRun && get().clips.some((c) => c.id === id);
+      const patch = (p: Partial<ClipState>) => set((s) => ({ clips: s.clips.map((c) => (c.id === id ? { ...c, ...p } : c)) }));
+      if (!alive()) return;
+      if (!mayBeVideo(file)) return patch({ status: "error", error: NOT_A_VIDEO });
+      const controller = new AbortController();
+      clipWork.set(id, controller);
+      try {
+        let info: VideoInfo;
+        try {
+          info = await deps.probe(file, () => {}, controller.signal);
+        } catch (e) {
+          if (alive()) patch({ status: "error", error: describeProbeError(e) });
+          return;
+        }
+        if (!alive()) return;
+        let playable = true;
+        try {
+          playable = await deps.canPlay(file);
+        } catch {
+          playable = false;
+        }
+        if (!alive()) return;
+        let proxyUrl: string | null = null;
+        let proxy = false;
+        if (playable) {
+          proxyUrl = deps.objectUrl(file);
+        } else {
+          patch({ status: "preparing-preview", info });
+          let blob: Blob | null = null;
+          try {
+            blob = await deps.makeProxy(file, info, controller.signal);
+          } catch {
+            blob = null;
+          }
+          if (!alive()) return;
+          if (blob) {
+            proxyUrl = deps.objectUrl(blob);
+            proxy = true;
+          }
+        }
+        patch({ status: "ready", info, proxyUrl, proxy, error: null });
+        // The last clip read makes the whole video plannable: a quality sample can start.
+        scheduleSample();
+      } finally {
+        if (clipWork.get(id) === controller) clipWork.delete(id);
+      }
+    };
+
+    /** Edit the active clip's trim or crop: clip 1's are the recipe's own, the others' in `moreClips`. */
+    const editActiveClip = (patch: Partial<Pick<ClipEdit, "trim" | "crop">>) => {
+      const { activeClip, recipe, updateRecipe } = get();
+      if (activeClip === 0) return updateRecipe(patch);
+      if (!recipe.moreClips[activeClip - 1]) return;
+      updateRecipe({ moreClips: recipe.moreClips.map((c, i) => (i === activeClip - 1 ? { ...c, ...patch } : c)) });
+    };
+
     const clipDefaults = (): Pick<
       VideoState,
-      "recipe" | "presetId" | "targetMb" | "tool" | "playhead" | "currentTime" | "exportState" | "sizeDraftError"
+      | "recipe"
+      | "presetId"
+      | "targetMb"
+      | "tool"
+      | "playhead"
+      | "currentTime"
+      | "exportState"
+      | "sizeDraftError"
+      | "clips"
+      | "activeClip"
     > => ({
       recipe: { ...BASE_RECIPE },
       presetId: "custom",
@@ -326,11 +560,14 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       currentTime: 0,
       exportState: { kind: "idle" },
       sizeDraftError: null,
+      clips: [],
+      activeClip: 0,
     });
 
     return {
       load: { kind: "empty" },
       ...clipDefaults(),
+      firstClipId: 0,
       seekRequest: { time: 0, id: 0 },
       quality: initialQuality(!deps.isMobile()),
       entry: { intent: null, container: null },
@@ -343,6 +580,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
         set({
           ...defaults,
           ...(container ? { recipe: { ...defaults.recipe, container } } : {}),
+          firstClipId: nextClipId++,
           load: { kind: "probing", file, statusText: null },
           quality: initialQuality(get().quality.enabled, get().quality.mode),
         });
@@ -402,6 +640,50 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
         set({ ...clipDefaults(), load: { kind: "empty" }, quality: initialQuality(get().quality.enabled, get().quality.mode) });
       },
 
+      async addClips(files) {
+        const { load, clips } = get();
+        if (load.kind !== "ready") return;
+        const room = EDIT_LIMITS.maxClips - 1 - clips.length;
+        const added = files.slice(0, Math.max(0, room)).map(
+          (file): ClipState => ({ id: nextClipId++, file, info: null, status: "probing", proxyUrl: null, proxy: false, error: null })
+        );
+        if (!added.length) return;
+        const run = loadRun;
+        set((s) => ({
+          clips: [...s.clips, ...added],
+          recipe: { ...s.recipe, moreClips: [...s.recipe.moreClips, ...added.map((c) => ({ file: c.file, trim: null, crop: null }))] },
+        }));
+        scheduleSample();
+        for (const clip of added) await readClip(clip.id, clip.file, run);
+      },
+
+      removeClip(index) {
+        const ordered = orderedClips(get());
+        if (!canRemoveClip(ordered, index)) return;
+        releaseOne(ordered[index]);
+        const { activeClip } = get();
+        const rest = ordered.filter((_, i) => i !== index);
+        const active = activeClip > index ? activeClip - 1 : Math.min(activeClip, rest.length - 1);
+        commitOrder(rest, active);
+      },
+
+      moveClip(from, to) {
+        const ordered = orderedClips(get());
+        if (!canMoveClip(ordered, from, to)) return;
+        commitOrder(moveItem(ordered, from, to), indexAfterMove(get().activeClip, from, to));
+      },
+
+      selectClip(index) {
+        const clip = orderedClips(get())[index];
+        if (!clip || index === get().activeClip) return;
+        set({ activeClip: index, ...playheadAtStart(clip) });
+        scheduleSample();
+      },
+
+      setTrim: (trim) => editActiveClip({ trim }),
+
+      setCrop: (crop) => editActiveClip({ crop }),
+
       updateRecipe(patch) {
         const { recipe, load } = get();
         const next: RecipeEdits = { ...recipe, ...withinLimits(patch) };
@@ -414,6 +696,21 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
             { rotate: recipe.rotate, flipH: recipe.flipH, flipV: recipe.flipV },
             { rotate: next.rotate, flipH: next.flipH, flipV: next.flipV }
           );
+        }
+        // Clips 2..n keep their crops on the same part of their own pictures too.
+        if (turned && patch.moreClips === undefined) {
+          const { clips } = get();
+          next.moreClips = next.moreClips.map((clip, i) => {
+            const info = clips[i]?.info;
+            if (!clip.crop || !info) return clip;
+            const crop = remapCrop(
+              clip.crop,
+              { width: info.width, height: info.height },
+              { rotate: recipe.rotate, flipH: recipe.flipH, flipV: recipe.flipV },
+              { rotate: next.rotate, flipH: next.flipH, flipV: next.flipV }
+            );
+            return { ...clip, crop };
+          });
         }
         // One target MB wherever it was typed, so a later Form upload starts from it, not from a stale one.
         const targetMb = patch.size?.kind === "target" ? patch.size.bytes / MB : get().targetMb;

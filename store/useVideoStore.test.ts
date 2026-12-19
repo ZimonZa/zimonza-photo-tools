@@ -3,8 +3,17 @@ import { createJobQueue } from "@/lib/video/engines/job-queue";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { ExportCanceledError, TargetNotReachedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, FallbackAnswer, SamplePreview } from "@/lib/video/export";
+import { planOutput } from "@/lib/video/plan-output";
 import { EDIT_LIMITS, MB, type EditRecipe } from "@/lib/video/recipe";
-import { createVideoStore, QUALITY_DEBOUNCE_MS, type ProbeStatus, type VideoStoreDeps } from "@/store/useVideoStore";
+import {
+  activeClipOf,
+  createVideoStore,
+  orderedClips,
+  planInputsOf,
+  QUALITY_DEBOUNCE_MS,
+  type ProbeStatus,
+  type VideoStoreDeps,
+} from "@/store/useVideoStore";
 
 const INFO: VideoInfo = {
   durationSec: 60,
@@ -914,5 +923,343 @@ describe("page entry", () => {
     store.getState().setEntry({ intent: null, container: null });
     await store.getState().openFile(file("c.mp4"));
     expect(store.getState().recipe.container).toBe("mp4");
+  });
+});
+
+describe("clips", () => {
+  /** Each clip's details by file name; anything else is INFO (60 s). */
+  const INFOS: Record<string, VideoInfo> = {
+    "b.mp4": { ...INFO, durationSec: 30 },
+    "c.mp4": { ...INFO, durationSec: 20, width: 640, height: 360 },
+  };
+  const probeByName = () => vi.fn(async (f: File) => INFOS[f.name] ?? INFO);
+
+  /** Clip 1 is a.mp4; `names` are added after it. */
+  async function merged(names: string[], over: Partial<VideoStoreDeps> = {}) {
+    const made = makeDeps({ probe: probeByName(), ...over });
+    const store = createVideoStore(made.deps);
+    await store.getState().openFile(file("a.mp4"));
+    await store.getState().addClips(names.map((n) => file(n)));
+    return { ...made, store };
+  }
+  const names = (store: { getState(): Parameters<typeof orderedClips>[0] }) =>
+    orderedClips(store.getState()).map((c) => c.file.name);
+
+  test("addClips reads each clip like openFile and keeps recipe.moreClips in step", async () => {
+    const gate = deferred<VideoInfo>();
+    const probe = vi.fn((f: File) => (f.name === "c.mp4" ? gate.promise : Promise.resolve(INFOS[f.name] ?? INFO)));
+    const { deps } = makeDeps({ probe });
+    const store = createVideoStore(deps);
+    await store.getState().openFile(file("a.mp4"));
+    const adding = store.getState().addClips([file("b.mp4"), file("c.mp4")]);
+    // Both are on the strip at once; the recipe already lists their files.
+    expect(store.getState().clips.map((c) => [c.file.name, c.status])).toEqual([
+      ["b.mp4", "probing"],
+      ["c.mp4", "probing"],
+    ]);
+    expect(store.getState().recipe.moreClips.map((c) => [c.file.name, c.trim, c.crop])).toEqual([
+      ["b.mp4", null, null],
+      ["c.mp4", null, null],
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().clips[0]).toMatchObject({ status: "ready", info: INFOS["b.mp4"], proxyUrl: "blob:2", proxy: false, error: null });
+    expect(store.getState().clips[1]).toMatchObject({ status: "probing", info: null, proxyUrl: null });
+    gate.resolve(INFOS["c.mp4"]);
+    await adding;
+    expect(store.getState().clips[1]).toMatchObject({ status: "ready", info: INFOS["c.mp4"], proxyUrl: "blob:3" });
+    // Clip 1 stays where it was: the load state and recipe.file's trim and crop.
+    expect(store.getState().load).toMatchObject({ kind: "ready", file: { name: "a.mp4" }, previewUrl: "blob:1" });
+    expect(new Set([store.getState().firstClipId, ...store.getState().clips.map((c) => c.id)]).size).toBe(3);
+    expect(store.getState().activeClip).toBe(0);
+  });
+
+  test("a clip the browser can't play gets a proxy preview", async () => {
+    const proxy = new Blob(["p"]);
+    const { store, deps } = await merged(["b.mp4"], {
+      canPlay: vi.fn(async (f: File) => f.name !== "b.mp4"),
+      makeProxy: vi.fn(async () => proxy),
+    });
+    expect(store.getState().clips[0]).toMatchObject({ status: "ready", proxy: true, proxyUrl: "blob:2" });
+    expect(deps.objectUrl).toHaveBeenLastCalledWith(proxy);
+  });
+
+  test(`at most EDIT_LIMITS.maxClips (${EDIT_LIMITS.maxClips}) clips in all; files past it are left out`, async () => {
+    const many = Array.from({ length: 12 }, (_, i) => `m${i}.mp4`);
+    const { store, deps } = await merged(many);
+    expect(store.getState().clips).toHaveLength(EDIT_LIMITS.maxClips - 1);
+    expect(store.getState().recipe.moreClips).toHaveLength(EDIT_LIMITS.maxClips - 1);
+    expect(names(store).slice(-1)).toEqual(["m8.mp4"]);
+    vi.mocked(deps.probe).mockClear();
+    await store.getState().addClips([file("x.mp4")]);
+    expect(store.getState().clips).toHaveLength(EDIT_LIMITS.maxClips - 1);
+    expect(deps.probe).not.toHaveBeenCalled();
+  });
+
+  test("a file that isn't a video, or can't be read, gives that clip a plain error; the others still load", async () => {
+    const { deps } = makeDeps({
+      probe: vi.fn(async (f: File) => {
+        if (f.name === "bad.mp4") throw new Error("This video's format isn't supported.");
+        return INFOS[f.name] ?? INFO;
+      }),
+    });
+    const store = createVideoStore(deps);
+    await store.getState().openFile(file("a.mp4"));
+    // A text file picked anyway (its type says so) is never probed. A file with no type is.
+    const notes = new File(["hi"], "notes.txt", { type: "text/plain" });
+    const untyped = new File(["x"], "clip.mkv");
+    await store.getState().addClips([notes, file("bad.mp4"), file("b.mp4"), untyped]);
+    expect(vi.mocked(deps.probe).mock.calls.map(([f]) => f.name)).toEqual(["a.mp4", "bad.mp4", "b.mp4", "clip.mkv"]);
+    expect(store.getState().clips.map((c) => [c.file.name, c.status, c.error])).toEqual([
+      ["notes.txt", "error", "That file isn't a video."],
+      ["bad.mp4", "error", "This video's format isn't supported."],
+      ["b.mp4", "ready", null],
+      ["clip.mkv", "ready", null],
+    ]);
+    expect(store.getState().clips[0]).toMatchObject({ info: null, proxyUrl: null });
+  });
+
+  test("addClips does nothing before clip 1 is ready", async () => {
+    const { deps } = makeDeps();
+    const store = createVideoStore(deps);
+    await store.getState().addClips([file("b.mp4")]);
+    expect(store.getState().clips).toEqual([]);
+    expect(deps.probe).not.toHaveBeenCalled();
+  });
+
+  test("removeClip drops a clip and revokes its preview; one still being read stops, and its late result is ignored", async () => {
+    const gate = deferred<VideoInfo>();
+    const signals: Record<string, AbortSignal> = {};
+    const probe = vi.fn((f: File, _s: (s: ProbeStatus) => void, signal: AbortSignal) => {
+      signals[f.name] = signal;
+      return f.name === "c.mp4" ? gate.promise : Promise.resolve(INFOS[f.name] ?? INFO);
+    });
+    const { deps, revoked } = makeDeps({ probe });
+    const store = createVideoStore(deps);
+    await store.getState().openFile(file("a.mp4"));
+    const adding = store.getState().addClips([file("b.mp4"), file("c.mp4")]);
+    await vi.advanceTimersByTimeAsync(0);
+    const bUrl = store.getState().clips[0].proxyUrl;
+
+    store.getState().removeClip(1);
+    expect(names(store)).toEqual(["a.mp4", "c.mp4"]);
+    expect(store.getState().recipe.moreClips.map((c) => c.file.name)).toEqual(["c.mp4"]);
+    expect(revoked).toContain(bUrl);
+
+    store.getState().removeClip(1);
+    expect(signals["c.mp4"].aborted).toBe(true);
+    gate.resolve(INFOS["c.mp4"]);
+    await adding;
+    expect(store.getState().clips).toEqual([]);
+    expect(store.getState().recipe.moreClips).toEqual([]);
+    expect(deps.objectUrl).toHaveBeenCalledTimes(2); // a.mp4 and b.mp4; never c.mp4
+  });
+
+  test("removing clip 1 makes clip 2 the first, with its own trim and crop; the only clip can't be removed", async () => {
+    const { store, revoked } = await merged(["b.mp4"]);
+    const before = store.getState().load;
+    const aUrl = before.kind === "ready" ? before.previewUrl : null;
+    store.getState().selectClip(1);
+    store.getState().setTrim({ start: 2, end: 9 });
+    store.getState().setCrop({ left: 0, top: 0, width: 960, height: 1080 });
+    const b = store.getState().clips[0];
+
+    store.getState().removeClip(0);
+    const s = store.getState();
+    expect(s.load).toEqual({ kind: "ready", file: b.file, info: INFOS["b.mp4"], previewUrl: b.proxyUrl, proxy: false });
+    expect(s.firstClipId).toBe(b.id);
+    expect(s.recipe).toMatchObject({ trim: { start: 2, end: 9 }, crop: { left: 0, top: 0, width: 960, height: 1080 }, moreClips: [] });
+    expect(s.clips).toEqual([]);
+    expect(s.activeClip).toBe(0);
+    expect(aUrl).not.toBeNull();
+    expect(revoked).toContain(aUrl);
+
+    store.getState().removeClip(0);
+    expect(names(store)).toEqual(["b.mp4"]);
+  });
+
+  test("moveClip reorders the clips with their trims and crops, clip 1 included; the selection stays on its clip", async () => {
+    const { store } = await merged(["b.mp4", "c.mp4"]);
+    const trims = { a: { start: 1, end: 2 }, b: { start: 3, end: 4 }, c: { start: 5, end: 6 } };
+    store.getState().setTrim(trims.a);
+    store.getState().selectClip(1);
+    store.getState().setTrim(trims.b);
+    store.getState().selectClip(2);
+    store.getState().setTrim(trims.c);
+    store.getState().setCrop({ left: 0, top: 0, width: 320, height: 360 });
+
+    // c (selected) to the front: it becomes recipe.file, and stays selected.
+    store.getState().moveClip(2, 0);
+    let s = store.getState();
+    expect(names(store)).toEqual(["c.mp4", "a.mp4", "b.mp4"]);
+    expect(s.load).toMatchObject({ kind: "ready", file: { name: "c.mp4" }, info: INFOS["c.mp4"] });
+    expect(s.recipe.trim).toEqual(trims.c);
+    expect(s.recipe.crop).toEqual({ left: 0, top: 0, width: 320, height: 360 });
+    expect(s.recipe.moreClips.map((c) => [c.file.name, c.trim, c.crop])).toEqual([
+      ["a.mp4", trims.a, null],
+      ["b.mp4", trims.b, null],
+    ]);
+    expect(s.clips.map((c) => [c.file.name, c.info])).toEqual([
+      ["a.mp4", INFO],
+      ["b.mp4", INFOS["b.mp4"]],
+    ]);
+    expect(s.activeClip).toBe(0);
+    expect(activeClipOf(s)?.file.name).toBe("c.mp4");
+
+    // Clip 1 to the end: b's neighbour a becomes first. The selection (c) moves with the others.
+    store.getState().moveClip(0, 2);
+    s = store.getState();
+    expect(names(store)).toEqual(["a.mp4", "b.mp4", "c.mp4"]);
+    expect(s.recipe.trim).toEqual(trims.a);
+    expect(s.activeClip).toBe(2);
+    expect(activeClipOf(s)).toMatchObject({ file: { name: "c.mp4" }, trim: trims.c });
+
+    // Moving another clip past the selected one keeps the selection on it.
+    store.getState().selectClip(1);
+    store.getState().moveClip(2, 0);
+    expect(names(store)).toEqual(["c.mp4", "a.mp4", "b.mp4"]);
+    expect(activeClipOf(store.getState())?.file.name).toBe("b.mp4");
+    expect(store.getState().activeClip).toBe(2);
+  });
+
+  test("a clip still being read (or unreadable) never becomes clip 1", async () => {
+    const gate = deferred<VideoInfo>();
+    const probe = vi.fn((f: File) => (f.name === "c.mp4" ? gate.promise : Promise.resolve(INFOS[f.name] ?? INFO)));
+    const { deps } = makeDeps({ probe });
+    const store = createVideoStore(deps);
+    await store.getState().openFile(file("a.mp4"));
+    const adding = store.getState().addClips([file("c.mp4"), file("b.mp4")]);
+    await vi.advanceTimersByTimeAsync(0);
+    store.getState().moveClip(1, 0);
+    store.getState().moveClip(0, 1);
+    store.getState().removeClip(0);
+    expect(names(store)).toEqual(["a.mp4", "c.mp4", "b.mp4"]);
+    // Among the clips after the first it moves freely.
+    store.getState().moveClip(1, 2);
+    expect(names(store)).toEqual(["a.mp4", "b.mp4", "c.mp4"]);
+    gate.reject(new Error("nope"));
+    await adding;
+    store.getState().moveClip(2, 0);
+    expect(names(store)).toEqual(["a.mp4", "b.mp4", "c.mp4"]);
+  });
+
+  test("select a clip, then Trim and Crop edit that clip: recipe.moreClips[0], not clip 1", async () => {
+    const { store } = await merged(["b.mp4"]);
+    store.getState().updateRecipe({ trim: { start: 10, end: 20 } });
+    store.getState().seek(15);
+    store.getState().selectClip(1);
+    // The playhead moves to the selected clip's start (its own time).
+    expect(store.getState()).toMatchObject({ activeClip: 1, playhead: 0, currentTime: 0 });
+    store.getState().setTrim({ start: 4, end: 12 });
+    store.getState().setCrop({ left: 0, top: 0, width: 1080, height: 1080 });
+    const s = store.getState();
+    expect(s.recipe.moreClips[0]).toMatchObject({ trim: { start: 4, end: 12 }, crop: { left: 0, top: 0, width: 1080, height: 1080 } });
+    expect(s.recipe.trim).toEqual({ start: 10, end: 20 });
+    expect(s.recipe.crop).toBeNull();
+    expect(s.presetId).toBe("custom");
+    // Back to clip 1: the playhead goes to its trim start; its edits are its own.
+    store.getState().selectClip(0);
+    expect(store.getState()).toMatchObject({ activeClip: 0, playhead: 10, currentTime: 10 });
+    store.getState().setTrim(null);
+    expect(store.getState().recipe.trim).toBeNull();
+    expect(store.getState().recipe.moreClips[0].trim).toEqual({ start: 4, end: 12 });
+    // Out of range: nothing changes.
+    store.getState().selectClip(5);
+    expect(store.getState().activeClip).toBe(0);
+  });
+
+  test("rotating keeps every clip's crop on the same part of its own picture", async () => {
+    const { store } = await merged(["c.mp4"], { probe: vi.fn(async (f: File) => (f.name === "c.mp4" ? INFOS["c.mp4"] : { ...INFO, width: 640, height: 360 })) });
+    store.getState().setCrop({ left: 0, top: 0, width: 100, height: 50 });
+    store.getState().selectClip(1);
+    store.getState().setCrop({ left: 0, top: 0, width: 100, height: 50 });
+    store.getState().updateRecipe({ rotate: 90 });
+    expect(store.getState().recipe.crop).toEqual({ left: 310, top: 0, width: 50, height: 100 });
+    expect(store.getState().recipe.moreClips[0].crop).toEqual({ left: 310, top: 0, width: 50, height: 100 });
+  });
+
+  test("the estimate sums the clips, each with its own trim; it waits for every clip to be read", async () => {
+    const gate = deferred<VideoInfo>();
+    const probe = vi.fn((f: File) => (f.name === "b.mp4" ? gate.promise : Promise.resolve(INFOS[f.name] ?? INFO)));
+    const { deps } = makeDeps({ probe });
+    const store = createVideoStore(deps);
+    await store.getState().openFile(file("a.mp4"));
+    const adding = store.getState().addClips([file("b.mp4")]);
+    expect(planInputsOf(store.getState())).toEqual({ ready: false, message: "Reading clip 2…" });
+
+    gate.resolve(INFOS["b.mp4"]);
+    await adding;
+    const single = planOutput(INFO, { ...store.getState().recipe, file: file("a.mp4"), moreClips: [] });
+    const inputs = planInputsOf(store.getState());
+    if (!inputs?.ready) throw new Error("not ready");
+    expect(inputs.moreInfos).toEqual([INFOS["b.mp4"]]);
+    const both = planOutput(inputs.info, inputs.recipe, inputs.moreInfos);
+    expect(both.durationSec).toBe(60 + 30);
+    expect(both.estimatedBytes).toBeGreaterThan(single.estimatedBytes);
+
+    store.getState().selectClip(1);
+    store.getState().setTrim({ start: 5, end: 15 });
+    const trimmed = planInputsOf(store.getState());
+    if (!trimmed?.ready) throw new Error("not ready");
+    expect(planOutput(trimmed.info, trimmed.recipe, trimmed.moreInfos).durationSec).toBe(60 + 10);
+  });
+
+  test("an unreadable clip blocks the estimate and export until it is removed", async () => {
+    const { store, deps } = await merged(["b.mp4"], {
+      probe: vi.fn(async (f: File) => {
+        if (f.name === "b.mp4") throw new Error("bad");
+        return INFO;
+      }),
+    });
+    expect(planInputsOf(store.getState())).toEqual({ ready: false, message: "Clip 2 can't be read. Remove it to export." });
+    await store.getState().startExport();
+    expect(deps.exportVideo).not.toHaveBeenCalled();
+    store.getState().removeClip(1);
+    await store.getState().startExport();
+    expect(deps.exportVideo).toHaveBeenCalledTimes(1);
+  });
+
+  test("export gets every clip in order; the quality sample starts at the selected clip's place in the result", async () => {
+    const previewSample = vi.fn(async () => sample());
+    const { store, deps } = await merged(["b.mp4"], { previewSample });
+    store.getState().updateRecipe({ trim: { start: 10, end: 30 } });
+    store.getState().selectClip(1);
+    store.getState().setPlayhead(5);
+    await vi.advanceTimersByTimeAsync(QUALITY_DEBOUNCE_MS);
+    // Clip 1 plays 20 s, then 5 s into clip 2.
+    expect(previewSample).toHaveBeenLastCalledWith(expect.anything(), 25, expect.anything());
+
+    await store.getState().startExport();
+    const sent = vi.mocked(deps.exportVideo).mock.calls[0][0];
+    expect([sent.file.name, ...sent.moreClips.map((c) => c.file.name)]).toEqual(["a.mp4", "b.mp4"]);
+    expect(sent.trim).toEqual({ start: 10, end: 30 });
+  });
+
+  test("reset and a new file revoke every clip's preview and stop every clip still being read", async () => {
+    for (const close of ["reset", "openFile"] as const) {
+      const gate = deferred<VideoInfo>();
+      const signals: Record<string, AbortSignal> = {};
+      const probe = vi.fn((f: File, _s: (s: ProbeStatus) => void, signal: AbortSignal) => {
+        signals[f.name] = signal;
+        return f.name === "c.mp4" ? gate.promise : Promise.resolve(INFOS[f.name] ?? INFO);
+      });
+      const { deps, revoked } = makeDeps({ probe });
+      const store = createVideoStore(deps);
+      await store.getState().openFile(file("a.mp4"));
+      const adding = store.getState().addClips([file("b.mp4"), file("c.mp4")]);
+      await vi.advanceTimersByTimeAsync(0);
+      const load = store.getState().load;
+      const urls = [load.kind === "ready" ? load.previewUrl : null, store.getState().clips[0].proxyUrl];
+
+      if (close === "reset") store.getState().reset();
+      else await store.getState().openFile(file("d.mp4"));
+      expect(revoked, close).toEqual(expect.arrayContaining(urls));
+      expect(signals["c.mp4"].aborted, close).toBe(true);
+      expect(store.getState()).toMatchObject({ clips: [], activeClip: 0, recipe: { moreClips: [] } });
+
+      gate.resolve(INFOS["c.mp4"]);
+      await adding;
+      expect(store.getState().clips, close).toEqual([]);
+      expect(vi.mocked(deps.objectUrl).mock.calls.length, close).toBe(close === "reset" ? 2 : 3);
+    }
   });
 });

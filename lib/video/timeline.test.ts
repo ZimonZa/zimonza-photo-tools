@@ -1,6 +1,18 @@
 import { describe, expect, test } from "vitest";
 import { normalizeTrim } from "@/lib/video/recipe";
-import { clipToOutputTime, dragTrim, formatTime, outputLength, trimOrNull, timeToX, xToTime } from "@/lib/video/timeline";
+import {
+  clipPlacement,
+  clipToOutputTime,
+  dragTrim,
+  formatTime,
+  indexAfterMove,
+  moveItem,
+  outputLength,
+  playedLength,
+  trimOrNull,
+  timeToX,
+  xToTime,
+} from "@/lib/video/timeline";
 
 describe("timeline", () => {
   test("time and x map both ways, clamped", () => {
@@ -115,5 +127,67 @@ describe("clipToOutputTime", () => {
     const trimmed = { ...plain, trim: { start: 2, end: 8 } };
     expect(clipToOutputTime(trimmed, 10, 0)).toBe(0);
     expect(clipToOutputTime(trimmed, 10, 9)).toBe(6);
+  });
+});
+
+describe("moveItem / indexAfterMove", () => {
+  test("moves one item and shifts the ones between", () => {
+    expect(moveItem(["a", "b", "c", "d"], 3, 1)).toEqual(["a", "d", "b", "c"]);
+    expect(moveItem(["a", "b", "c", "d"], 0, 2)).toEqual(["b", "c", "a", "d"]);
+    expect(moveItem(["a", "b"], 1, 1)).toEqual(["a", "b"]);
+  });
+
+  test("leaves the list it was given alone", () => {
+    const list = ["a", "b", "c"];
+    moveItem(list, 0, 2);
+    expect(list).toEqual(["a", "b", "c"]);
+  });
+
+  test("indexAfterMove follows any item through the move", () => {
+    const list = ["a", "b", "c", "d"];
+    for (const [from, to] of [
+      [3, 1],
+      [0, 2],
+      [1, 3],
+      [2, 2],
+    ]) {
+      const moved = moveItem(list, from, to);
+      list.forEach((item, i) => expect(moved[indexAfterMove(i, from, to)], `${item} after ${from}→${to}`).toBe(item));
+    }
+  });
+});
+
+describe("playedLength / clipPlacement", () => {
+  // 10 s whole, 6 s of a 20 s clip, 4 s whole.
+  const clips = [
+    { trim: null, durationSec: 10 },
+    { trim: { start: 2, end: 8 }, durationSec: 20 },
+    { trim: null, durationSec: 4 },
+  ];
+  const plain = { speed: 1, reverse: false, loop: 1 };
+
+  test("playedLength is the trim, kept inside the clip, or the whole clip", () => {
+    expect(playedLength(clips[0])).toBe(10);
+    expect(playedLength(clips[1])).toBe(6);
+    expect(playedLength({ trim: { start: -1, end: 99 }, durationSec: 5 })).toBe(5);
+  });
+
+  test("each clip starts after the ones that play before it; the total is every clip", () => {
+    expect(clipPlacement(clips, plain, 0)).toEqual({ offsetSec: 0, totalSec: 20 });
+    expect(clipPlacement(clips, plain, 1)).toEqual({ offsetSec: 10, totalSec: 20 });
+    expect(clipPlacement(clips, plain, 2)).toEqual({ offsetSec: 16, totalSec: 20 });
+  });
+
+  test("speed divides both; loop repeats the total only; reverse plays the later clips first", () => {
+    expect(clipPlacement(clips, { ...plain, speed: 2 }, 2)).toEqual({ offsetSec: 8, totalSec: 10 });
+    expect(clipPlacement(clips, { ...plain, loop: 3 }, 1)).toEqual({ offsetSec: 10, totalSec: 60 });
+    expect(clipPlacement(clips, { ...plain, reverse: true }, 0)).toEqual({ offsetSec: 10, totalSec: 20 });
+    expect(clipPlacement(clips, { ...plain, reverse: true }, 2)).toEqual({ offsetSec: 0, totalSec: 20 });
+  });
+
+  test("one clip: no offset, and the total is its outputLength", () => {
+    const one = [{ trim: { start: 2, end: 5 }, durationSec: 8 }];
+    const timing = { speed: 1.5, reverse: false, loop: 3 };
+    expect(clipPlacement(one, timing, 0)).toEqual({ offsetSec: 0, totalSec: outputLength({ ...timing, trim: one[0].trim }, 8) });
   });
 });
