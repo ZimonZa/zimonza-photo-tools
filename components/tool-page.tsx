@@ -79,8 +79,9 @@ export function ToolPage({
   if (editor) {
     return (
       <div className="relative overflow-hidden">
-        <div className="bg-glow pointer-events-none absolute inset-x-0 top-0 h-[320px] opacity-70" />
-        <div className="bg-grid pointer-events-none absolute inset-x-0 top-0 h-[320px]" />
+        {/* The backdrop would show through the open editor's see-through panels: it hides with the intro. */}
+        <div data-editor-page-extra className="bg-glow pointer-events-none absolute inset-x-0 top-0 h-[320px] opacity-70" />
+        <div data-editor-page-extra className="bg-grid pointer-events-none absolute inset-x-0 top-0 h-[320px]" />
 
         <div data-editor-page-extra className="relative mx-auto max-w-6xl px-4 pt-10 sm:pt-14">
           {intro}
