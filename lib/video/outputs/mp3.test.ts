@@ -26,6 +26,7 @@ const video = new Blob([new Uint8Array(10)], { type: "video/mp4" });
 const result: ExportResult = {
   blob: video,
   fileName: "x.mp4",
+  parts: [{ blob: video, fileName: "x.mp4", startSec: 0, endSec: 1 }],
   engine: "webcodecs",
   width: 160,
   height: 90,

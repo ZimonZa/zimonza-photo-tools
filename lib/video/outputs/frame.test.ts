@@ -142,6 +142,7 @@ describe("grabFrame", () => {
   const result: ExportResult = {
     blob: video,
     fileName: "x.mp4",
+    parts: [{ blob: video, fileName: "x.mp4", startSec: 0, endSec: 1 }],
     engine: "webcodecs",
     width: 1920,
     height: 1080,

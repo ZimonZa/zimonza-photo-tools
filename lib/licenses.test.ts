@@ -37,5 +37,7 @@ describe("LICENSES", () => {
     expect(note("@ffmpeg/core")).toContain("https://www.gnu.org/licenses/old-licenses/gpl-2.0.html");
     expect(note("libheif-js")).toContain("https://www.gnu.org/licenses/lgpl-3.0.html");
     expect(note("@mediabunny/aac-encoder")).toContain("https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html");
+    expect(note("@mediabunny/mp3-encoder")).toContain("https://lame.sourceforge.io");
+    expect(note("@mediabunny/mp3-encoder")).toContain("https://www.gnu.org/licenses/old-licenses/lgpl-2.0.html");
   });
 });

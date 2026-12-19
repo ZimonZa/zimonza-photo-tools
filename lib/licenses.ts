@@ -46,6 +46,13 @@ export const LICENSES: LicenseEntry[] = [
     url: "https://mediabunny.dev/guide/extensions/aac-encoder",
     note: "Includes a WebAssembly build of FFmpeg's AAC encoder (LGPL-2.1-or-later, no GPL parts). Source: https://github.com/Vanilagy/mediabunny and https://github.com/FFmpeg/FFmpeg. LGPL text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html",
   },
+  {
+    name: "@mediabunny/mp3-encoder",
+    license: "MPL-2.0",
+    url: "https://mediabunny.dev/guide/extensions/mp3-encoder",
+    note: "Makes the MP3 for Extract audio. It includes a WebAssembly build of the LAME MP3 Encoder (https://lame.sourceforge.io), which is licensed under the LGPL (GNU Library General Public License, version 2). Source: https://github.com/Vanilagy/mediabunny and https://lame.sourceforge.io. LGPL text: https://www.gnu.org/licenses/old-licenses/lgpl-2.0.html",
+  },
+  { name: "gifenc", license: "MIT", url: "https://github.com/mattdesl/gifenc" },
   { name: "@ffmpeg/ffmpeg", license: "MIT", url: "https://github.com/ffmpegwasm/ffmpeg.wasm" },
   {
     name: "@ffmpeg/core",
