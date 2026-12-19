@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { ExportCanceledError } from "@/lib/video/errors";
+import { EngineUnsupportedError, ExportCanceledError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, ExportStatus, FallbackQuestion } from "@/lib/video/export";
 import { resolveFrame, type OutputFrame } from "@/lib/video/frame";
 import { estimateGifBytes, exportGif, GIF_OPTIONS, gifFrame, type GifDeps } from "@/lib/video/outputs/gif";
@@ -119,15 +119,25 @@ describe("exportGif", () => {
     info: INFO,
   };
 
-  function fakes(o: { onExport?: (options: ExportOptions) => Promise<void> | void } = {}) {
+  function fakes(
+    o: { onExport?: (options: ExportOptions) => Promise<void> | void; decodes?: boolean; exportProgress?: number[] } = {}
+  ) {
     const calls: { recipe: EditRecipe; options: ExportOptions }[] = [];
     const encoded: { video: Blob; fps: number }[] = [];
+    const decodeAsked: string[] = [];
+    let probes = 0;
     const deps: GifDeps = {
-      probe: async () => INFO,
+      canDecode: async (kind) => {
+        decodeAsked.push(kind);
+        return o.decodes ?? true;
+      },
+      probe: async () => {
+        probes++;
+        return INFO;
+      },
       exportVideo: async (r, options) => {
         calls.push({ recipe: r, options });
-        options.onProgress?.(0.5);
-        options.onProgress?.(1);
+        for (const p of o.exportProgress ?? [0.5, 1]) options.onProgress?.(p);
         await o.onExport?.(options);
         return result;
       },
@@ -138,7 +148,7 @@ describe("exportGif", () => {
         return { blob: new Blob(["GIF89a"], { type: "image/gif" }), width: 480, height: 270, frames: 50 };
       },
     };
-    return { deps, calls, encoded };
+    return { deps, calls, encoded, decodeAsked, probes: () => probes };
   }
 
   test("exports a silent, unsplit, high-quality MP4 at the GIF size, then encodes it", async () => {
@@ -164,6 +174,24 @@ describe("exportGif", () => {
     const seen: number[] = [];
     await exportGif(recipe(), { fps: 10, width: 480, onProgress: (p) => seen.push(p) }, deps);
     expect(seen.map((p) => Math.round(p * 100) / 100)).toEqual([0.3, 0.6, 0.8, 1]);
+  });
+
+  test("progress never goes back when the export restarts on the backup engine", async () => {
+    const { deps } = fakes({ exportProgress: [0.5, 0.8, 0.1, 0.4, 1] });
+    const seen: number[] = [];
+    await exportGif(recipe(), { fps: 10, width: 480, onProgress: (p) => seen.push(p) }, deps);
+    expect(seen.map((p) => Math.round(p * 100) / 100)).toEqual([0.3, 0.48, 0.48, 0.48, 0.6, 0.8, 1]);
+  });
+
+  test("a browser that can't decode the picture rejects at once, before any probe or export", async () => {
+    const { deps, calls, encoded, decodeAsked, probes } = fakes({ decodes: false });
+    const run = exportGif(recipe(), { fps: 10, width: 480 }, deps);
+    await expect(run).rejects.toBeInstanceOf(EngineUnsupportedError);
+    await expect(run).rejects.toThrow("This browser can't make GIFs. Try Chrome, Edge or Safari.");
+    expect(decodeAsked).toEqual(["video"]);
+    expect(probes()).toBe(0);
+    expect(calls).toHaveLength(0);
+    expect(encoded).toHaveLength(0);
   });
 
   test("passes the status and the slow-engine question through", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { ExportCanceledError, InvalidEditError } from "@/lib/video/errors";
+import { EngineUnsupportedError, ExportCanceledError, InvalidEditError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult } from "@/lib/video/export";
 import { exportMp3, MP3_BITRATES, type Mp3Deps } from "@/lib/video/outputs/mp3";
 import { BASE_RECIPE, MB, type EditRecipe } from "@/lib/video/recipe";
@@ -35,19 +35,25 @@ const result: ExportResult = {
   info: INFO,
 };
 
-function fakes(o: { infos?: Map<File, VideoInfo>; onExport?: (options: ExportOptions) => void } = {}) {
+function fakes(
+  o: { infos?: Map<File, VideoInfo>; onExport?: (options: ExportOptions) => void; decodes?: boolean; exportProgress?: number[] } = {}
+) {
   const probed: File[] = [];
   const calls: { recipe: EditRecipe; options: ExportOptions }[] = [];
   const encoded: { video: Blob; kbps: number }[] = [];
+  const decodeAsked: string[] = [];
   const deps: Mp3Deps = {
+    canDecode: async (kind) => {
+      decodeAsked.push(kind);
+      return o.decodes ?? true;
+    },
     probe: async (f) => {
       probed.push(f);
       return o.infos?.get(f) ?? INFO;
     },
     exportVideo: async (r, options) => {
       calls.push({ recipe: r, options });
-      options.onProgress?.(0.5);
-      options.onProgress?.(1);
+      for (const p of o.exportProgress ?? [0.5, 1]) options.onProgress?.(p);
       o.onExport?.(options);
       return result;
     },
@@ -58,7 +64,7 @@ function fakes(o: { infos?: Map<File, VideoInfo>; onExport?: (options: ExportOpt
       return new Blob(["ID3"], { type: "audio/mpeg" });
     },
   };
-  return { deps, probed, calls, encoded };
+  return { deps, probed, calls, encoded, decodeAsked };
 }
 
 describe("MP3_BITRATES", () => {
@@ -126,6 +132,24 @@ describe("exportMp3", () => {
     const seen: number[] = [];
     await exportMp3(recipe(), { kbps: 128, onProgress: (p) => seen.push(p) }, deps);
     expect(seen.map((p) => Math.round(p * 100) / 100)).toEqual([0.35, 0.7, 0.85, 1]);
+  });
+
+  test("progress never goes back when the export restarts on the backup engine", async () => {
+    const { deps } = fakes({ exportProgress: [0.6, 0.2, 1] });
+    const seen: number[] = [];
+    await exportMp3(recipe(), { kbps: 128, onProgress: (p) => seen.push(p) }, deps);
+    expect(seen.map((p) => Math.round(p * 100) / 100)).toEqual([0.42, 0.42, 0.7, 0.85, 1]);
+  });
+
+  test("a browser that can't decode the sound rejects at once, before any probe or export", async () => {
+    const { deps, probed, calls, encoded, decodeAsked } = fakes({ decodes: false });
+    const run = exportMp3(recipe(), { kbps: 128 }, deps);
+    await expect(run).rejects.toBeInstanceOf(EngineUnsupportedError);
+    await expect(run).rejects.toThrow("This browser can't make MP3s. Try Chrome, Edge or Safari.");
+    expect(decodeAsked).toEqual(["audio"]);
+    expect(probed).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+    expect(encoded).toHaveLength(0);
   });
 
   test("an aborted signal rejects with ExportCanceledError", async () => {

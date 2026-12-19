@@ -94,16 +94,59 @@ describe("outputToClipTime: two merged clips", () => {
   });
 });
 
+describe("outputToClipTime: cuts off the 30 fps grid", () => {
+  const two = (partial: Partial<EditRecipe> = {}) =>
+    recipe({ moreClips: [{ file: second, trim: null, crop: null }], ...partial });
+
+  test("at 2×, the grid frame just before a cut still shows the first clip", () => {
+    // 2.01 s + 3 s at 2×: clip 1 ends at 1.005 s; the composer paints clip 1 at source 2.0 s from 1.0 s.
+    const at = outputToClipTime(two({ speed: 2 }), [info(2.01), info(3)], 1.01);
+    expect(at.clip).toBe(0);
+    expect(at.outSec).toBeCloseTo(1, 9);
+    expect(at.sec).toBeCloseTo(2, 9);
+  });
+
+  test("reversed with a loop, the grid frame before the second play is still the first play's", () => {
+    const at = outputToClipTime(recipe({ reverse: true, loop: 2 }), [info(4.01)], 4.02);
+    expect(at.clip).toBe(0);
+    expect(at.outSec).toBeCloseTo(4, 9);
+    expect(at.sec).toBeCloseTo(0.01, 9);
+  });
+
+  test("a plain merge at 1× switches clips exactly at the cut", () => {
+    const infos = [info(2.01), info(3)];
+    expect(outputToClipTime(two(), infos, 2.005)).toEqual({ clip: 0, sec: 2.005, outSec: 2.005, totalSec: 5.01 });
+    const after = outputToClipTime(two(), infos, 2.02);
+    expect(after.clip).toBe(1);
+    expect(after.sec).toBeCloseTo(0.01, 9);
+  });
+
+  test("at 2×, the end is the last grid frame painted", () => {
+    // 10.02 s at 2× is 5.01 s long; its last frame starts at 5.0 s and shows source 10.0 s.
+    for (const t of [5.005, 100, Number.POSITIVE_INFINITY]) {
+      const at = outputToClipTime(recipe({ speed: 2 }), [info(10.02)], t);
+      expect(at.outSec).toBeCloseTo(5, 9);
+      expect(at.sec).toBeCloseTo(10, 9);
+    }
+  });
+});
+
 describe("outputToClipTime: clamping and checks", () => {
   test("a time before the start is the first frame", () => {
     expect(outputToClipTime(recipe(), [info(10)], -1)).toMatchObject({ clip: 0, sec: 0, outSec: 0 });
     expect(outputToClipTime(recipe(), [info(10)], Number.NaN)).toMatchObject({ sec: 0, outSec: 0 });
+    expect(outputToClipTime(recipe(), [info(10)], Number.NEGATIVE_INFINITY)).toMatchObject({ sec: 0, outSec: 0 });
   });
 
-  test("a time at or past the end is the last frame, one 30 fps step before the end", () => {
-    const at = outputToClipTime(recipe(), [info(10)], 100);
-    expect(at.outSec).toBeCloseTo(10 - step, 9);
-    expect(at.sec).toBeCloseTo(10 - step, 9);
+  test("a time at or past the end is the last frame", () => {
+    // Speed 1: the source's very last frame (a 60 fps source too); its fade is read one grid step back.
+    for (const t of [10, 100, Number.POSITIVE_INFINITY]) {
+      const at = outputToClipTime(recipe(), [info(10)], t);
+      expect(at.outSec).toBeCloseTo(10 - step, 9);
+      expect(at.sec).toBeLessThan(10);
+      expect(at.sec).toBeCloseTo(10, 5);
+    }
+    // Re-timed: the last grid frame painted.
     const reversed = outputToClipTime(recipe({ reverse: true }), [info(4)], 4);
     expect(reversed.outSec).toBeCloseTo(4 - step, 9);
     expect(reversed.sec).toBeCloseTo(step, 9);

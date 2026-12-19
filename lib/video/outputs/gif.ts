@@ -14,6 +14,7 @@ import {
   pipeline,
   probeOptions,
   progressShare,
+  requireDecoding,
   throwIfAborted,
   type PipelineDeps,
 } from "@/lib/video/outputs/common";
@@ -111,6 +112,7 @@ export interface GifDeps extends PipelineDeps {
 
 /**
  * Makes a GIF of the edited video: every edit, picture only, looping forever. Rejects with
+ * `EngineUnsupportedError` at once when this browser can't decode the MP4's picture,
  * `ExportCanceledError` when `signal` aborts, `RangeError` for a frame rate or width it can't make, and
  * whatever `exportVideo` rejects with for the edits.
  */
@@ -118,6 +120,8 @@ export async function exportGif(recipe: EditRecipe, options: GifOptions, deps?: 
   const { fps, width, signal, onProgress, onStatus, confirmFallback } = options;
   if (!(fps > 0 && fps <= MAX_FPS)) throw new RangeError(`A GIF can be made at 1 to ${MAX_FPS} frames per second.`);
   if (!(floorEven(width) >= MIN_SIDE)) throw new RangeError(`A GIF must be at least ${MIN_SIDE} px wide.`);
+  throwIfAborted(signal);
+  await requireDecoding(deps, "video", "This browser can't make GIFs. Try Chrome, Edge or Safari.");
   throwIfAborted(signal);
   const d = await pipeline(deps);
   const encodeGif = deps?.encodeGif ?? encodeGifFrames;

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { ExportCanceledError } from "@/lib/video/errors";
 import { grabFrame } from "@/lib/video/outputs/frame";
 import { BASE_RECIPE, type EditRecipe } from "@/lib/video/recipe";
 import { isBlue, isGreen, isRed, type Rgb } from "@/lib/video/test-utils/colors";
@@ -7,9 +8,10 @@ import { makeTestClip } from "@/lib/video/test-utils/make-clip";
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 /**
- * Every recipe here resizes its output (320 × 180 clips → 256 × 144). An export at the source's own
+ * Most recipes here resize their output (320 × 180 clips → 256 × 144). An export at the source's own
  * size makes Mediabunny test-encode a frame first, and that test encode sometimes never finishes on
- * this PC while other test runs share the GPU's encoder; resizing skips it. See the stream O report.
+ * this PC while other test runs share the GPU's encoder; resizing skips it. `framePlan` now steers the
+ * window off that path at full size too (the "own size" tests). See the stream O report.
  */
 const SMALLER = { frame: { kind: "source", maxLongSide: 256 } } as const;
 
@@ -113,5 +115,54 @@ describe("grabFrame", () => {
     expect(inSecond).toMatchObject({ width: 256, height: 144 });
     expect(isRed(await colourAt(inFirst.blob))).toBe(true);
     expect(isBlue(await colourAt(inSecond.blob))).toBe(true);
+  });
+
+  test("at the video's own size (the default) the photo is full size, edge to edge", async () => {
+    const recipe: EditRecipe = { ...BASE_RECIPE, file: await redThenBlue() };
+    const early = await grabFrame(recipe, 0.2, "png");
+    const late = await grabFrame(recipe, 1.8, "png");
+    expect(early).toMatchObject({ width: 320, height: 180 });
+    const bitmap = await createImageBitmap(early.blob);
+    expect([bitmap.width, bitmap.height]).toEqual([320, 180]);
+    bitmap.close();
+    expect(isRed(await colourAt(early.blob))).toBe(true);
+    // The 2 px the window drops are stretched back: no dark edge.
+    expect(isRed(await colourAt(early.blob, 319, 90))).toBe(true);
+    expect(isBlue(await colourAt(late.blob))).toBe(true);
+  });
+
+  test("at the default size, a merged clip of another shape with no crop shows at clip 1's size", async () => {
+    const red = await makeTestClip({ seconds: 1, width: 320, height: 180, audio: false, pattern: "solid-red" });
+    const tall = await redThenBlue({ width: 180, height: 320 });
+    const recipe: EditRecipe = { ...BASE_RECIPE, file: red, moreClips: [{ file: tall, trim: null, crop: null }] };
+    const inSecond = await grabFrame(recipe, 2.5, "jpeg");
+    expect(inSecond).toMatchObject({ width: 320, height: 180 });
+    expect(isBlue(await colourAt(inSecond.blob))).toBe(true);
+  });
+
+  test("aborting during the window's export rejects with ExportCanceledError", async () => {
+    const controller = new AbortController();
+    const run = grabFrame(recipeOf(await redThenBlue()), 0.2, "jpeg", {
+      signal: controller.signal,
+      onStatus: (s) => {
+        if (s.phase === "encoding") controller.abort();
+      },
+    });
+    await expect(run).rejects.toBeInstanceOf(ExportCanceledError);
+  });
+
+  test("an aborted signal rejects at once", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(grabFrame(recipeOf(await redThenBlue()), 0.2, "jpeg", { signal: controller.signal })).rejects.toBeInstanceOf(
+      ExportCanceledError
+    );
+  });
+
+  test("progress rises to 1", async () => {
+    const seen: number[] = [];
+    await grabFrame(recipeOf(await redThenBlue()), 0.2, "jpeg", { onProgress: (p) => seen.push(p) });
+    expect(seen.at(-1)).toBe(1);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]);
   });
 });

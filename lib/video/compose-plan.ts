@@ -82,6 +82,63 @@ export function outputFrameTimes(seg: Segment, fps = OUTPUT_FPS): number[] {
   return times;
 }
 
+/** The frame the composer shows at an output time (see `sourceFrameAt`). */
+export interface SourceFrame {
+  /** The clip shown, in merge order (0 = clip 1). */
+  clip: number;
+  /** The clip-relative source time sampled: the frame shown is the latest one at or before it. */
+  sec: number;
+  /** The output time that frame starts at, used for its fade. */
+  outSec: number;
+}
+
+/**
+ * Which clip, and which moment of it, the composer shows at absolute output time `t` of the whole
+ * output (segments from `buildSegments`, unsplit). It mirrors the composer's rules:
+ * - Re-timed (any speed but 1, or reverse; it is global, so every segment or none): frames sit on
+ *   the 30 fps grid; each grid step belongs to the segment whose `outputFrameTimes` contain it, and
+ *   lasts one step, so a grid frame just before an off-grid cut shows the earlier segment and a
+ *   sliver with no grid step never shows. The source is sampled just inside the segment.
+ * - Speed 1: every source frame keeps its own timing, so `t` maps straight to the source time.
+ *   `outSec` is `t`; frame timing comes from the file, so past the end it is one grid step back.
+ * Before the start (and NaN) is the first frame; at or past the end (and +Infinity) the last.
+ */
+export function sourceFrameAt(segments: readonly Segment[], t: number, fps = OUTPUT_FPS): SourceFrame {
+  if (segments.length === 0) throw new RangeError("There is no timeline to sample.");
+  const EPS = 1e-6;
+  const inside = (seg: Segment, outSec: number) =>
+    Math.min(Math.max(sourceTimeAt(seg, outSec), seg.srcStart), seg.srcEnd - EPS);
+  const last = segments[segments.length - 1];
+  const at = Number.isNaN(t) ? 0 : Math.max(0, t);
+
+  if (!needsResample(segments[0])) {
+    if (at >= last.outEnd) {
+      return { clip: last.clip, sec: last.srcEnd - EPS, outSec: Math.max(last.outStart, last.outEnd - 1 / fps) };
+    }
+    const seg = segments.find((s) => at < s.outEnd) ?? last;
+    return { clip: seg.clip, sec: inside(seg, at), outSec: at };
+  }
+
+  // The same grid steps `outputFrameTimes` gives each segment.
+  const firstStep = (s: Segment) => Math.ceil(s.outStart * fps - EPS);
+  const lastStep = (s: Segment) => {
+    let k = Math.ceil((s.outEnd - EPS) * fps) - 1;
+    while ((k + 1) / fps < s.outEnd - EPS) k++;
+    while (k >= 0 && !(k / fps < s.outEnd - EPS)) k--;
+    return k;
+  };
+  const owns = (s: Segment, k: number) => firstStep(s) <= k && k / fps < s.outEnd - EPS;
+  const painted = segments.filter((s) => firstStep(s) <= lastStep(s));
+  if (painted.length === 0) return { clip: segments[0].clip, sec: inside(segments[0], 0), outSec: 0 };
+  const k = Math.min(
+    Math.max(Math.floor(Math.min(at, last.outEnd) * fps + EPS), firstStep(painted[0])),
+    Math.max(...painted.map(lastStep))
+  );
+  const seg = painted.find((s) => owns(s, k)) ?? segments.find((s) => k / fps < s.outEnd) ?? last;
+  const outSec = k / fps;
+  return { clip: seg.clip, sec: inside(seg, outSec), outSec };
+}
+
 /**
  * Part windows over the output; every part is at most splitSec. When the remainder after the last full
  * part is under MIN_PART_SEC, that part and the remainder share their combined length evenly.

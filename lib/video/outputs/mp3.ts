@@ -13,6 +13,7 @@ import {
   pipeline,
   probeOptions,
   progressShare,
+  requireDecoding,
   throwIfAborted,
   type PipelineDeps,
 } from "@/lib/video/outputs/common";
@@ -57,7 +58,8 @@ function tinyFrame(recipe: EditRecipe, info: VideoInfo): OutputFrame {
 /**
  * Saves the edited video's sound as an MP3: every edit that changes the sound (trim, merge, speed,
  * reverse, loop, volume, fades). Rejects with `InvalidEditError` when the recipe is muted or no clip has
- * sound, `ExportCanceledError` when `signal` aborts, `RangeError` for a bitrate not in `MP3_BITRATES`, and
+ * sound, `EngineUnsupportedError` at once when this browser can't decode the MP4's sound,
+ * `ExportCanceledError` when `signal` aborts, `RangeError` for a bitrate not in `MP3_BITRATES`, and
  * whatever `exportVideo` rejects with for the edits.
  */
 export async function exportMp3(
@@ -68,6 +70,8 @@ export async function exportMp3(
   const { kbps, signal, onProgress, onStatus, confirmFallback } = options;
   if (!(MP3_BITRATES as readonly number[]).includes(kbps)) throw new RangeError(`MP3 bitrate must be one of ${MP3_BITRATES.join(", ")} kbps.`);
   if (recipe.muted) throw new InvalidEditError("Turn the sound on to make an MP3.");
+  throwIfAborted(signal);
+  await requireDecoding(deps, "audio", "This browser can't make MP3s. Try Chrome, Edge or Safari.");
   throwIfAborted(signal);
   const d = await pipeline(deps);
   const encodeMp3 = deps?.encodeMp3 ?? encodeMp3Audio;
