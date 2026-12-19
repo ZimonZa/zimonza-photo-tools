@@ -7,6 +7,7 @@ import {
   ExportCanceledError,
   InvalidEditError,
   InvalidSizeError,
+  NoEngineError,
   TargetNotReachedError,
   TargetTooSmallError,
 } from "@/lib/video/errors";
@@ -999,7 +1000,7 @@ describe("the backup engine's own precheck", () => {
     expect(statuses).toContainEqual({ phase: "smaller", width: 1280, height: 720, reason: REVERSE });
   });
 
-  test("a backup precheck that can't pass explains why", async () => {
+  test("a backup precheck that can't pass explains why, with the fast engine's reason too", async () => {
     const wc = fakeEngine("webcodecs", { precheck: { ok: false, reason: "no encoder" } });
     const ff = fakeEngine("ffmpeg", { precheck: { ok: false, reason: PIECES } });
     let asked = false;
@@ -1014,8 +1015,37 @@ describe("the backup engine's own precheck", () => {
       deps(wc, ff)
     );
     await expect(run).rejects.toBeInstanceOf(EngineUnsupportedError);
+    await expect(run).rejects.toMatchObject({ fastReason: "no encoder", backupReason: PIECES, mp4Instead: false });
     await expect(run).rejects.toThrow(PIECES);
+    await expect(run).rejects.toThrow("no encoder");
     expect(asked).toBe(false);
+    expect(ff.jobs).toHaveLength(0);
+  });
+
+  test("WebM offered as MP4 isn't asked about when the backup can't run either", async () => {
+    const OPUS = "This browser can't encode Opus audio for WebM.";
+    const wc = fakeEngine("webcodecs");
+    wc.precheck = async (_i, _p, container) => (container === "webm" ? { ok: false, reason: OPUS } : { ok: true });
+    const ff = fakeEngine("ffmpeg", { precheck: { ok: false, reason: PIECES } });
+    const statuses: ExportStatus[] = [];
+    let asked = false;
+    const run = exportVideo(
+      recipe({ container: "webm" }),
+      {
+        onStatus: (s) => statuses.push(s),
+        confirmFallback: async () => {
+          asked = true;
+          return "mp4";
+        },
+      },
+      deps(wc, ff)
+    );
+    // The error names both reasons and that MP4 would work, instead of a question whose "continue" can't.
+    await expect(run).rejects.toBeInstanceOf(NoEngineError);
+    await expect(run).rejects.toMatchObject({ fastReason: OPUS, backupReason: PIECES, mp4Instead: true });
+    expect(asked).toBe(false);
+    expect(statuses.map((s) => s.phase)).not.toContain("fallback");
+    expect(wc.jobs).toHaveLength(0);
     expect(ff.jobs).toHaveLength(0);
   });
 
@@ -1026,10 +1056,16 @@ describe("the backup engine's own precheck", () => {
     expect(ff.jobs).toHaveLength(0);
   });
 
-  test("a fast failure partway also checks the backup first", async () => {
-    const wc = fakeEngine("webcodecs", { error: new Error("boom") });
+  test("a fast failure partway also checks the backup first, and keeps the fast error", async () => {
+    const boom = new Error("boom");
+    const wc = fakeEngine("webcodecs", { error: boom });
     const ff = fakeEngine("ffmpeg", { precheck: { ok: false, reason: PIECES } });
-    await expect(exportVideo(recipe(), {}, deps(wc, ff))).rejects.toThrow(PIECES);
+    let asked = false;
+    const run = exportVideo(recipe(), { confirmFallback: async () => ((asked = true), "continue") }, deps(wc, ff));
+    await expect(run).rejects.toBeInstanceOf(NoEngineError);
+    await expect(run).rejects.toMatchObject({ fastReason: "boom", backupReason: PIECES, mp4Instead: false, cause: boom });
+    await expect(run).rejects.toThrow(PIECES);
+    expect(asked).toBe(false);
     expect(ff.jobs).toHaveLength(0);
   });
 

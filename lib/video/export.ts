@@ -22,6 +22,7 @@ import {
   EngineUnsupportedError,
   ExportCanceledError,
   InvalidEditError,
+  NoEngineError,
   TargetNotReachedError,
 } from "@/lib/video/errors";
 import { estimateBytes, planOutput, type OutputPlan } from "@/lib/video/plan-output";
@@ -512,12 +513,14 @@ async function runExport(
   };
   /**
    * Asks before the slow backup engine, at the plan its own precheck passes (`plan` or smaller). With
-   * no plan it can run, there is nothing to ask, unless `mp4Instead`: the fast engine can run `plan`
-   * as MP4, so the question offers that first.
+   * `mp4Instead` the fast engine can run `plan` as MP4, so the question offers that first. `reason` is
+   * why the fast engine can't (`cause`: its error, when it threw). With no plan the backup can run,
+   * there is nothing to ask: a question whose "continue" can't work is never shown. `NoEngineError`
+   * then keeps both reasons (and that MP4 would work).
    */
-  const runBackup = async (reason: string, plan: EncodePlan, mp4Instead = false): Promise<PartRun[]> => {
+  const runBackup = async (reason: string, plan: EncodePlan, mp4Instead = false, cause?: unknown): Promise<PartRun[]> => {
     const backup = await backupEnginePlan(p, plan, recipe.container);
-    if (!backup.check.ok && !mp4Instead) throw new EngineUnsupportedError(backup.check.reason);
+    if (!backup.check.ok) throw new NoEngineError(reason, backup.check.reason, mp4Instead, cause);
     const estimatedSec = estimateBackupSeconds(durationSec, backup.plan, isMobile());
     status({ phase: "fallback", reason, estimatedSec });
     const answer = options.confirmFallback
@@ -533,7 +536,7 @@ async function runExport(
       } catch (e) {
         if (isFinal(e)) throw e;
         // MP4 failed on the fast engine as well: offer the backup, which makes what was asked for.
-        return runBackup(errorText(e), plan);
+        return runBackup(errorText(e), plan, false, e);
       }
     }
     return runOnBackup(backup);
@@ -553,7 +556,7 @@ async function runExport(
         if (isFinal(e)) throw e;
         // Deliberate: the backup reuses the plan that was running (possibly stepped down) so the
         // user-told size and estimate match. A split starts over, so every part has one engine and container.
-        runs = await runBackup(errorText(e), plan);
+        runs = await runBackup(errorText(e), plan, false, e);
       }
     } else {
       // WebM this device can't make quickly: offer MP4 when the fast engine can make the same plan

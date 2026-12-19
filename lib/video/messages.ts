@@ -5,6 +5,7 @@ import {
   InvalidEditError,
   InvalidSizeError,
   InvalidTrimError,
+  NoEngineError,
   ReverseTooLongError,
   TargetNotReachedError,
   TargetTooSmallError,
@@ -148,6 +149,12 @@ export function describeExportError(e: unknown, targetBytes: number | null): { m
   // The limit, then both ways under it (the error's own text, shown before export, says only "trim").
   if (e instanceof ReverseTooLongError) {
     return { message: `Reverse works on up to ${e.maxSec} seconds of video.`, hint: "Trim the clip shorter, or turn Reverse off." };
+  }
+  // What the backup needs (written for the user, with its fix), then why the fast engine can't, in the
+  // question's plain phrases (an engine's own error text stays in the lab), and MP4 when that would work.
+  if (e instanceof NoEngineError) {
+    const mp4 = e.mp4Instead ? " Choose MP4 and the fast engine can." : "";
+    return { message: e.backupReason, hint: `The fast engine can't make it either (${fallbackReasonText(e.fastReason)}).${mp4}` };
   }
   if (e instanceof TargetNotReachedError) {
     const target = targetBytes === null ? "the target" : `${(targetBytes / MB).toFixed(1).replace(/\.0$/, "")} MB`;

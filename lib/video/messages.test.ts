@@ -4,6 +4,7 @@ import {
   InvalidEditError,
   InvalidSizeError,
   InvalidTrimError,
+  NoEngineError,
   ReverseTooLongError,
   TargetNotReachedError,
   TargetTooSmallError,
@@ -118,6 +119,25 @@ describe("describeExportError", () => {
     ]) {
       expect(describeExportError(new InvalidEditError(text), null)).toEqual({ message: text });
     }
+  });
+
+  test("when neither engine can, it says what the backup needs and why the fast engine can't", () => {
+    const PIECES = "The backup engine can join up to 12 pieces. Use fewer clips or loops.";
+    const REVERSE = "This reverse is too long for the backup engine at this size.";
+    expect(describeExportError(new NoEngineError("The fast engine can't read clip 2.", PIECES), null)).toEqual({
+      message: PIECES,
+      hint: "The fast engine can't make it either (it can't read clip 2).",
+    });
+    // An engine's own error text stays in the lab.
+    expect(describeExportError(new NoEngineError("VideoEncoder: codec reclaimed", PIECES), null)).toEqual({
+      message: PIECES,
+      hint: "The fast engine can't make it either (it ran into a problem with this video).",
+    });
+    // WebM the fast engine can't make, but MP4 it can.
+    expect(describeExportError(new NoEngineError("This browser can't encode Opus audio for WebM.", REVERSE, true), null)).toEqual({
+      message: REVERSE,
+      hint: "The fast engine can't make it either (it can't encode WebM sound). Choose MP4 and the fast engine can.",
+    });
   });
 
   test("a reverse that's too long says the limit and how to get under it", () => {

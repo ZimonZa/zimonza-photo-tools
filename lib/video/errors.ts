@@ -59,8 +59,28 @@ export class ExportCanceledError extends Error {
 }
 
 export class EngineUnsupportedError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "EngineUnsupportedError";
+  }
+}
+
+/**
+ * Neither engine can make this export: the fast engine failed or can't (`fastReason`), and the backup
+ * engine's own precheck refused at every size (`backupReason`), so there was nothing to ask. With
+ * `mp4Instead` the fast engine could make it as MP4. The message holds both reasons for the lab;
+ * `cause` is the fast engine's error, when it threw one.
+ */
+export class NoEngineError extends EngineUnsupportedError {
+  readonly fastReason: string;
+  readonly backupReason: string;
+  readonly mp4Instead: boolean;
+
+  constructor(fastReason: string, backupReason: string, mp4Instead = false, cause?: unknown) {
+    super(`${backupReason} The fast engine can't either: ${fastReason}`, cause === undefined ? undefined : { cause });
+    this.name = "NoEngineError";
+    this.fastReason = fastReason;
+    this.backupReason = backupReason;
+    this.mp4Instead = mp4Instead;
   }
 }

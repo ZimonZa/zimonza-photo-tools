@@ -193,6 +193,36 @@ describe("watchEncodedVideo", () => {
     ]);
   });
 
+  test("a progress report that throws never costs a packet, and every argument reaches the muxer", async () => {
+    const muxed: unknown[][] = [];
+    const muxer = {
+      async addEncodedVideoPacket(...args: unknown[]) {
+        muxed.push(args);
+      },
+    };
+    watchEncodedVideo({ _muxer: muxer } as unknown as Output, () => {
+      throw new Error("progress UI broke");
+    });
+    // Mediabunny calls `add(...).catch(...)`: the call itself must not throw, and the packet is muxed.
+    const packet = { timestamp: 0, duration: 0.5 } as EncodedPacket;
+    const call = muxer.addEncodedVideoPacket("t", packet, "m", "extra");
+    expect(call).toBeInstanceOf(Promise);
+    await expect(call).resolves.toBeUndefined();
+    expect(muxed).toEqual([["t", packet, "m", "extra"]]);
+  });
+
+  test("a muxer failure stays a rejected promise, as Mediabunny expects", async () => {
+    const muxer = {
+      addEncodedVideoPacket(): Promise<void> {
+        throw new Error("disk full");
+      },
+    };
+    watchEncodedVideo({ _muxer: muxer } as unknown as Output, () => {});
+    let call: Promise<void> | undefined;
+    expect(() => (call = muxer.addEncodedVideoPacket())).not.toThrow();
+    await expect(call).rejects.toThrow("disk full");
+  });
+
   test("says so when this Mediabunny build has no muxer to watch", () => {
     expect(watchEncodedVideo({} as unknown as Output, () => {})).toBe(false);
     expect(watchEncodedVideo({ _muxer: {} } as unknown as Output, () => {})).toBe(false);

@@ -61,6 +61,29 @@ describe("webcodecsEngine.encode", () => {
     expect(m.boxes.indexOf("moov")).toBeLessThan(m.boxes.indexOf("mdat"));
   });
 
+  test("a progress callback that throws still produces a whole, valid file", async () => {
+    const file = await makeTestClip({ seconds: 2, width: 640, height: 360, audio: true });
+    const info = await probeWithMediabunny(file);
+    let calls = 0;
+    const out = await webcodecsEngine.encode(
+      job({
+        file,
+        info,
+        trim: null,
+        plan: { width: 320, height: 180, videoBps: 300_000, audioBps: 96_000, steppedDown: false },
+        onProgress: () => {
+          calls++;
+          throw new Error("progress UI broke");
+        },
+      })
+    );
+    expect(calls).toBeGreaterThan(1);
+    const m = await inspectMp4(out);
+    expect(m).toMatchObject({ videoCodec: "avc", audioCodec: "aac", width: 320, height: 180 });
+    expect(m.videoFrames).toBe(60);
+    expect(m.durationSec).toBeGreaterThan(1.9);
+  });
+
   test("a clip without audio produces no audio track", async () => {
     const file = await makeTestClip({ seconds: 2, width: 640, height: 360, audio: false });
     const info = await probeWithMediabunny(file);

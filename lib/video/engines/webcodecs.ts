@@ -102,23 +102,30 @@ function pictureOptions(edits: FrameEdits, plan: EncodePlan): ConversionVideoOpt
 }
 
 /** The muxer method every encoded video packet goes through (MP4 and WebM alike). */
-type AddVideoPacket = (track: unknown, packet: EncodedPacket, meta?: unknown) => Promise<void>;
+type AddVideoPacket = (track: unknown, packet: EncodedPacket, ...rest: unknown[]) => Promise<void>;
 
 /**
  * Reports the end time (output seconds) of each encoded video packet as the muxer receives it.
  * Conversion's own progress counts frames handed to the encoder, which can run far ahead of the
  * encoder where frames leave its queue at once (phones), and then sits near 100% for most of the
  * encode. Conversion has no public per-packet hook, so this wraps the output's muxer, which exists
- * from `new Output()`. Returns false when this Mediabunny build has no such muxer method; the
- * caller then keeps Conversion's progress.
+ * from `new Output()` (a private field: package.json pins Mediabunny's exact version for it). Returns
+ * false when this Mediabunny build has no such muxer method; the caller then keeps Conversion's
+ * progress. Like the method it wraps, the wrapper is async (Mediabunny calls it as
+ * `add(...).catch(...)`), and a report that throws is ignored: progress is display only and must
+ * never cost a packet.
  */
 export function watchEncodedVideo(output: Output, onEncodedEnd: (sec: number) => void): boolean {
   const muxer = (output as unknown as { _muxer?: { addEncodedVideoPacket?: AddVideoPacket } })._muxer;
   const add = muxer?.addEncodedVideoPacket;
   if (!muxer || typeof add !== "function") return false;
-  muxer.addEncodedVideoPacket = function (track, packet, meta) {
-    onEncodedEnd(packet.timestamp + packet.duration);
-    return add.call(this, track, packet, meta);
+  muxer.addEncodedVideoPacket = async function (this: unknown, ...args: Parameters<AddVideoPacket>) {
+    try {
+      onEncodedEnd(args[1].timestamp + args[1].duration);
+    } catch {
+      // Display only (see above).
+    }
+    return add.apply(this, args);
   };
   return true;
 }
@@ -191,6 +198,14 @@ async function encode(job: EncodeJob): Promise<Blob> {
 
     // Honest progress: how much of the output the encoder has produced, held under 1 until the file is
     // finalized. Without the muxer hook, Conversion's own (input-side) progress is the best there is.
+    // Progress is display only: a callback that throws never fails the encode.
+    const report = (fraction: number) => {
+      try {
+        onProgress(fraction);
+      } catch {
+        // Display only.
+      }
+    };
     const outputSec = trim ? trim.end - trim.start : info.durationSec;
     let encodedEnd = 0;
     const watching =
@@ -198,9 +213,9 @@ async function encode(job: EncodeJob): Promise<Blob> {
       watchEncodedVideo(output, (end) => {
         if (end <= encodedEnd) return;
         encodedEnd = end;
-        onProgress(Math.min(0.99, end / outputSec));
+        report(Math.min(0.99, end / outputSec));
       });
-    if (!watching) conversion.onProgress = (p) => onProgress(p);
+    if (!watching) conversion.onProgress = report;
     const onAbort = () => void conversion.cancel();
     signal.addEventListener("abort", onAbort, { once: true });
     try {
@@ -219,7 +234,7 @@ async function encode(job: EncodeJob): Promise<Blob> {
 
     const bytes = output.target.buffer;
     if (!bytes) throw new Error("The fast engine produced no data.");
-    if (watching) onProgress(1);
+    if (watching) report(1);
     return new Blob([bytes], { type: format.mimeType });
   } finally {
     attempt.input.dispose();
