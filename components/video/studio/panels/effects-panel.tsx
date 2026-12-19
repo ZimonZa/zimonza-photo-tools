@@ -6,7 +6,7 @@ import { Segmented, Toggle } from "@/components/ui";
 import { InvalidEditError, ReverseTooLongError } from "@/lib/video/errors";
 import { planOutput } from "@/lib/video/plan-output";
 import { EDIT_LIMITS } from "@/lib/video/recipe";
-import { useVideoStore, type RecipeEdits } from "@/store/useVideoStore";
+import { useVideoStore, type LoadState, type RecipeEdits } from "@/store/useVideoStore";
 
 /** Fade lengths offered: Off, then the ones within the limits. */
 const FADES = [0.5, 1, 2, 3].filter((s) => s >= EDIT_LIMITS.minFadeSec && s <= EDIT_LIMITS.maxFadeSec);
@@ -43,11 +43,8 @@ function StepButton({ label, disabled, onClick, children }: { label: string; dis
  * Why the effects can't be exported, in the planner's own words: reverse on a selection longer
  * than the limit, or an edit out of range (fades longer than the video). Null when they can.
  */
-function effectsProblem(recipe: RecipeEdits, load: ReturnType<typeof useVideoStore.getState>["load"]): string | null {
+function effectsProblem(recipe: RecipeEdits, load: LoadState): string | null {
   if (load.kind !== "ready") return null;
-  const duration = load.info.durationSec;
-  const selected = (recipe.trim?.end ?? duration) - (recipe.trim?.start ?? 0);
-  if (recipe.reverse && selected > EDIT_LIMITS.reverseMaxSec) return new ReverseTooLongError(EDIT_LIMITS.reverseMaxSec).message;
   try {
     planOutput(load.info, { ...recipe, file: load.file });
     return null;

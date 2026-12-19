@@ -142,4 +142,34 @@ describe("overlay on the live preview", () => {
       URL.revokeObjectURL(url);
     }
   });
+
+  test("a logo that can't be drawn says so on the preview instead of vanishing silently", async () => {
+    const file = await makeTestClip({ seconds: 1, width: 640, height: 360, audio: false, pattern: "solid-red" });
+    const url = URL.createObjectURL(file);
+    const warn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => void warnings.push(args);
+    try {
+      const image = new Blob(["not a picture"], { type: "image/png" });
+      const watermark = { image, widthPct: 20, opacity: 1, position: { anchor: "bottom-right" as const } };
+      useVideoStore.setState((s) => ({
+        load: { kind: "ready", file, info: CLIP, previewUrl: url, proxy: false },
+        recipe: { ...BASE_RECIPE, watermark },
+        quality: { ...s.quality, enabled: false, url: null },
+        currentTime: 0,
+      }));
+      await render(createElement(PreviewPlayer, { file, info: CLIP, previewUrl: url, proxy: false }));
+      const chip = () => host.textContent?.includes("Text and logo can't be previewed") ?? false;
+      await until(chip, "the can't-preview chip");
+      expect(warnings.length).toBeGreaterThan(0);
+
+      // Taking the logo away clears the chip.
+      await act(async () => useVideoStore.setState((s) => ({ recipe: { ...s.recipe, watermark: null } })));
+      await until(() => !chip(), "the chip cleared");
+    } finally {
+      console.warn = warn;
+      await act(async () => root.render(createElement("div")));
+      URL.revokeObjectURL(url);
+    }
+  });
 });

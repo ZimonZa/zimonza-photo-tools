@@ -1,5 +1,5 @@
-import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
-import { estimate, gotoStudio, isPhone, openClip, previewCanvas, tapOrClick, track } from "./fixtures";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { closeSheet, estimate, gotoStudio, isPhone, openClip, openTool, previewCanvas, tapOrClick, track } from "./fixtures";
 
 /** The hidden `<video>` the live preview draws from. */
 const liveVideo = (page: Page) => page.getByLabel("Preview", { exact: true }).locator('video[aria-hidden="true"]');
@@ -11,28 +11,6 @@ async function estimateSec(page: Page): Promise<number> {
   if (!times.length) throw new Error(`No length on the estimate line: ${text}`);
   const [, min, sec] = times[times.length - 1];
   return Number(min) * 60 + Number(sec);
-}
-
-async function closeSheet(page: Page) {
-  const sheet = page.getByRole("dialog");
-  if (await sheet.count()) await sheet.getByRole("button", { name: "Done" }).tap();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-}
-
-/** Open a tool's settings: the desktop side panel, or the phone's bottom sheet. */
-async function openTool(page: Page, info: TestInfo, name: string): Promise<Locator> {
-  const button = page.getByRole("navigation", { name: "Video tools" }).getByRole("button", { name, exact: true });
-  if (isPhone(info)) {
-    await closeSheet(page);
-    await button.tap();
-    const sheet = page.getByRole("dialog", { name });
-    await expect(sheet).toBeVisible();
-    return sheet;
-  }
-  await button.click();
-  const panel = page.getByLabel("Tool settings");
-  await expect(panel.getByRole("heading", { name })).toBeVisible();
-  return panel;
 }
 
 test.beforeEach(async ({ page }) => gotoStudio(page));

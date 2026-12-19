@@ -191,7 +191,8 @@ function EditorShell() {
 
       {!desktop && <EstimateLine className="min-h-10 shrink-0 px-3 py-1" />}
 
-      <div ref={railRef} className="shrink-0 lg:col-start-1 lg:row-start-2">
+      {/* min-h-0: the rail may not grow its grid row past the screen; it scrolls inside itself instead. */}
+      <div ref={railRef} className="shrink-0 lg:col-start-1 lg:row-start-2 lg:min-h-0">
         <ToolRail active={tool} muted={muted} sheetOpen={desktop ? undefined : sheetOpen} onSelect={selectTool} />
       </div>
 

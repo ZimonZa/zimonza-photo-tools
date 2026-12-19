@@ -107,6 +107,8 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
   /** The text and watermark, drawn once at the output size; the preview scales it like the picture. */
   const [overlay, setOverlay] = useState<OffscreenCanvas | null>(null);
   const overlayRef = useRef(overlay);
+  /** The text and watermark couldn't be drawn: the preview says so rather than leaving them out silently. */
+  const [overlayFailed, setOverlayFailed] = useState(false);
   /** Seconds the `<video>` clock runs ahead of the clip's own (the file's first timestamp, in browsers that keep it). */
   const offsetRef = useRef(0);
   const lastSeekId = useRef(seekRequest.id);
@@ -152,13 +154,23 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
   useEffect(() => {
     if (!text && !watermark) {
       setOverlay(null);
+      setOverlayFailed(false);
       return;
     }
     let current = true;
     renderOverlayFrame(text, watermark, { width: outWidth, height: outHeight }).then(
-      (canvas) => current && setOverlay(canvas),
-      // An unreadable logo never reaches the recipe from the Text panel, which says why.
-      () => current && setOverlay(null)
+      (canvas) => {
+        if (!current) return;
+        setOverlay(canvas);
+        setOverlayFailed(false);
+      },
+      // The Text panel keeps unreadable logos out of the recipe, so this is unexpected: say so, keep the picture.
+      (e: unknown) => {
+        if (!current) return;
+        console.warn("The text and logo couldn't be drawn on the preview.", e);
+        setOverlay(null);
+        setOverlayFailed(true);
+      }
     );
     return () => {
       current = false;
@@ -411,6 +423,11 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
         {recipe.reverse && !sampleUrl && (
           <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
             Reverse shows in the exported file and the quality preview
+          </span>
+        )}
+        {overlayFailed && (
+          <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+            Text and logo can&apos;t be previewed
           </span>
         )}
         {/* Phones: the switch ends the first row; estimate and toggle share the second. */}

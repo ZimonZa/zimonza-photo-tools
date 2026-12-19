@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { gotoStudio, isPhone, openClip } from "./fixtures";
+import { endHandle, gotoStudio, isPhone, openClip, startHandle } from "./fixtures";
 
 const TOOLS = ["Trim", "Crop", "Size", "Rotate", "Speed", "Effects", "Text", "Sound"];
 
@@ -32,6 +32,46 @@ test("the editor shell: name and estimate, the tools, the desktop rail and panel
   const head = await box(page.locator("body > div > header").first());
   expect((await box(page.getByRole("button", { name: "New video" }))).y).toBeGreaterThanOrEqual(head.y + head.height - 0.5);
 });
+
+/**
+ * Short desktop windows (a laptop with browser bars): the eight tools must not push the timeline out
+ * of the editor. The rail scrolls inside itself instead, and every tool can still be reached.
+ */
+for (const size of [
+  { width: 1366, height: 657 },
+  { width: 1280, height: 610 },
+]) {
+  test(`a short desktop window (${size.width}×${size.height}) keeps the whole timeline on screen and every tool in reach`, async ({
+    page,
+  }, info) => {
+    test.skip(isPhone(info), "Phones have their own layout (phone.spec).");
+    await page.setViewportSize(size);
+    await openClip(page);
+
+    const inView = async (loc: Locator) => {
+      const b = (await loc.boundingBox())!;
+      expect(b.y, "top on screen").toBeGreaterThanOrEqual(-0.5);
+      expect(b.y + b.height, "bottom on screen").toBeLessThanOrEqual(size.height + 0.5);
+    };
+    await inView(page.getByLabel("Timeline"));
+    await inView(startHandle(page));
+    await inView(endHandle(page));
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    const rail = page.getByRole("navigation", { name: "Video tools" });
+    await inView(rail);
+    for (const name of TOOLS) {
+      const button = rail.getByRole("button", { name, exact: true });
+      await button.scrollIntoViewIfNeeded();
+      await inView(button);
+      await button.click();
+      await expect(page.getByLabel("Tool settings").getByRole("heading", { name })).toBeVisible();
+    }
+    // Scrolling the rail moved nothing else: the timeline is still whole.
+    await inView(page.getByLabel("Timeline"));
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  });
+}
 
 test("New video returns to the dropzone", async ({ page }) => {
   await openClip(page);
