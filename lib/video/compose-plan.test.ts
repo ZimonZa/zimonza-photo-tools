@@ -8,6 +8,7 @@ import {
   needsResample,
   outputFrameTimes,
   partWindows,
+  sourceFrameAt,
   sourceTimeAt,
   windowSegments,
 } from "./compose-plan";
@@ -138,5 +139,107 @@ describe("compose-plan", () => {
         expect(f).toBeLessThanOrEqual(2);
       }
     }
+  });
+});
+
+describe("sourceFrameAt: the frame the composer shows at an output time", () => {
+  const step = 1 / OUTPUT_FPS;
+
+  test("a re-timed cut off the grid: the grid frame before the cut still shows the first clip", () => {
+    // 2.01 s + 3 s at 2×: clip 1 ends at 1.005 s; the grid frame at 1.0 s is clip 1's, at source 2.0 s.
+    const segs = buildSegments([{ start: 0, end: 2.01 }, { start: 0, end: 3 }], 2, false, 1);
+    const at = sourceFrameAt(segs, 1.01);
+    expect(at.clip).toBe(0);
+    expect(at.outSec).toBeCloseTo(1, 9);
+    expect(at.sec).toBeCloseTo(2, 9);
+    // The next grid frame (1.0333 s) is the second clip's.
+    const next = sourceFrameAt(segs, 1.04);
+    expect(next.clip).toBe(1);
+    expect(next.outSec).toBeCloseTo(31 / 30, 9);
+    expect(next.sec).toBeCloseTo((31 / 30 - 1.005) * 2, 9);
+  });
+
+  test("reverse with a loop: the grid frame before the second play is still the first play's", () => {
+    const segs = buildSegments([{ start: 0, end: 4.01 }], 1, true, 2);
+    const at = sourceFrameAt(segs, 4.02);
+    expect(at.clip).toBe(0);
+    expect(at.outSec).toBeCloseTo(4, 9);
+    expect(at.sec).toBeCloseTo(0.01, 9);
+  });
+
+  test("speed 1: every time shows its own source time, across a cut off the grid", () => {
+    const segs = buildSegments([{ start: 0, end: 2.01 }, { start: 0, end: 3 }], 1, false, 1);
+    expect(sourceFrameAt(segs, 2.005)).toEqual({ clip: 0, sec: 2.005, outSec: 2.005 });
+    const after = sourceFrameAt(segs, 2.02);
+    expect(after.clip).toBe(1);
+    expect(after.outSec).toBe(2.02);
+    expect(after.sec).toBeCloseTo(0.01, 9);
+  });
+
+  test("re-timed end: the last frame painted on the grid, not one step earlier", () => {
+    // 10.02 s at 2× is 5.01 s; the grid frame at 5.0 s (source 10.0 s) is the last one painted.
+    const segs = buildSegments([{ start: 0, end: 10.02 }], 2, false, 1);
+    for (const t of [5.0, 5.009, 5.01, 99, Number.POSITIVE_INFINITY]) {
+      const at = sourceFrameAt(segs, t);
+      expect(at.outSec).toBeCloseTo(5, 9);
+      expect(at.sec).toBeCloseTo(10, 9);
+    }
+  });
+
+  test("speed 1 end: the source's very last frame, whatever its frame rate", () => {
+    const segs = buildSegments([{ start: 0, end: 10 }], 1, false, 1);
+    for (const t of [10, 99, Number.POSITIVE_INFINITY]) {
+      const at = sourceFrameAt(segs, t);
+      expect(at.sec).toBeLessThan(10);
+      expect(at.sec).toBeCloseTo(10, 5);
+      expect(at.outSec).toBeCloseTo(10 - step, 9);
+    }
+    // Just inside the end is still that moment of the source.
+    expect(sourceFrameAt(segs, 9.99)).toMatchObject({ sec: 9.99, outSec: 9.99 });
+  });
+
+  test("before the start, -Infinity and NaN are the first frame", () => {
+    const plain = buildSegments([{ start: 1, end: 5 }], 1, false, 1);
+    for (const t of [-1, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      expect(sourceFrameAt(plain, t)).toEqual({ clip: 0, sec: 1, outSec: 0 });
+    }
+    const reversed = buildSegments([{ start: 0, end: 4 }], 1, true, 1);
+    const first = sourceFrameAt(reversed, -1);
+    expect(first.outSec).toBe(0);
+    expect(first.sec).toBeLessThan(4);
+    expect(first.sec).toBeCloseTo(4, 5);
+  });
+
+  test("a sliver too short for a grid step never shows", () => {
+    // Out: clip 1 [0, 0.505), clip 2 [0.505, 0.515) with no grid step, clip 3 from 0.515 s.
+    const segs = buildSegments([{ start: 0, end: 1.01 }, { start: 0, end: 0.02 }, { start: 0, end: 1 }], 2, false, 1);
+    expect(sourceFrameAt(segs, 0.51)).toMatchObject({ clip: 0 });
+    expect(sourceFrameAt(segs, 0.52)).toMatchObject({ clip: 0 });
+    const third = sourceFrameAt(segs, 0.534);
+    expect(third.clip).toBe(2);
+    expect(third.outSec).toBeCloseTo(16 / 30, 9);
+  });
+
+  test("on a re-timed timeline it picks exactly the grid frames outputFrameTimes paints", () => {
+    const ranges = [{ start: 0.13, end: 2.21 }, { start: 0.5, end: 1.37 }, { start: 0, end: 3.07 }];
+    for (const speed of [0.5, 1.5, 2, 3]) {
+      for (const reverse of [false, true]) {
+        const segs = buildSegments(ranges, speed, reverse, 2);
+        for (const seg of segs) {
+          for (const t of outputFrameTimes(seg)) {
+            for (const probe of [t, t + step / 2]) {
+              const at = sourceFrameAt(segs, probe);
+              expect(at.clip).toBe(seg.clip);
+              expect(at.outSec).toBeCloseTo(t, 9);
+              const want = Math.min(Math.max(sourceTimeAt(seg, t), seg.srcStart), seg.srcEnd - 1e-6);
+              expect(at.sec).toBeCloseTo(want, 9);
+            }
+          }
+        }
+      }
+    }
+    // Reverse alone (speed 1) is re-timed too.
+    const [rev] = buildSegments([{ start: 0, end: 4 }], 1, true, 1);
+    expect(sourceFrameAt([rev], 1.01).outSec).toBeCloseTo(1, 9);
   });
 });
