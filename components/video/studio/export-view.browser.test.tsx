@@ -233,6 +233,7 @@ describe("ExportView", () => {
         result: {
           blob,
           fileName: "clip-zimonza.mp4",
+          parts: [{ blob, fileName: "clip-zimonza.mp4", startSec: 0, endSec: INFO.durationSec }],
           engine: "webcodecs",
           width: 1280,
           height: 720,
@@ -257,9 +258,11 @@ describe("ExportView", () => {
   });
 
   test("done, muted: the No sound badge shows with the result too", async () => {
+    const blob = new Blob([new Uint8Array(10)]);
     const result = {
-      blob: new Blob([new Uint8Array(10)]),
+      blob,
       fileName: "clip-zimonza.mp4",
+      parts: [{ blob, fileName: "clip-zimonza.mp4", startSec: 0, endSec: INFO.durationSec }],
       engine: "webcodecs" as const,
       width: 1280,
       height: 720,
@@ -404,9 +407,11 @@ describe("ExportView", () => {
     test("Escape closes on idle, done and error (the last two via closeResult) and does nothing while running", async () => {
       const closeResult = vi.fn();
       const onClose = vi.fn();
+      const blob = new Blob([new Uint8Array(10)]);
       const result = {
-        blob: new Blob([new Uint8Array(10)]),
+        blob,
         fileName: "a.mp4",
+        parts: [{ blob, fileName: "a.mp4", startSec: 0, endSec: INFO.durationSec }],
         engine: "webcodecs" as const,
         width: 2,
         height: 2,
@@ -467,12 +472,13 @@ describe("ExportView", () => {
         open ? createElement(ExportView, { onClose: () => setOpen(false) }) : null
       );
     }
-    const doneState = (): ExportState => ({
+    const doneState = (blob = new Blob([new Uint8Array(10)])): ExportState => ({
       kind: "done",
       url: "blob:x",
       result: {
-        blob: new Blob([new Uint8Array(10)]),
+        blob,
         fileName: "a.mp4",
+        parts: [{ blob, fileName: "a.mp4", startSec: 0, endSec: INFO.durationSec }],
         engine: "webcodecs",
         width: 2,
         height: 2,

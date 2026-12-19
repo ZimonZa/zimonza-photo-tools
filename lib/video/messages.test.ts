@@ -1,14 +1,17 @@
 import { describe, expect, test } from "vitest";
 import {
   ExportCanceledError,
+  InvalidEditError,
   InvalidSizeError,
   InvalidTrimError,
+  NoEngineError,
+  ReverseTooLongError,
   TargetNotReachedError,
   TargetTooSmallError,
 } from "@/lib/video/errors";
 import { MAX_TARGET_ATTEMPTS } from "@/lib/video/bitrate";
 import { checkFastEngine, type DeviceEncoders } from "@/lib/video/engines/webcodecs";
-import type { VideoInfo } from "@/lib/video/engines/types";
+import type { TimelineJob, VideoInfo } from "@/lib/video/engines/types";
 import {
   customSizeError,
   describeExportError,
@@ -105,6 +108,45 @@ describe("describeExportError", () => {
     expect(describeExportError(new Error("boom"), null)).toEqual({ message: "Something went wrong: boom" });
     expect(describeExportError("x", null)).toEqual({ message: "Something went wrong." });
   });
+
+  test("an edit no engine can make speaks in its own words", () => {
+    // Every one is written for the user: no "Something went wrong:" in front, and no hint to repeat it.
+    for (const text of [
+      "The watermark image can't be read. Use a PNG or JPG file.",
+      "The fades are longer than the video.",
+      "Speed must be between 0.25× and 4×.",
+      "You can join up to 5 clips.",
+    ]) {
+      expect(describeExportError(new InvalidEditError(text), null)).toEqual({ message: text });
+    }
+  });
+
+  test("when neither engine can, it says what the backup needs and why the fast engine can't", () => {
+    const PIECES = "The backup engine can join up to 12 pieces. Use fewer clips or loops.";
+    const REVERSE = "This reverse is too long for the backup engine at this size.";
+    expect(describeExportError(new NoEngineError("The fast engine can't read clip 2.", PIECES), null)).toEqual({
+      message: PIECES,
+      hint: "The fast engine can't make it either (it can't read clip 2).",
+    });
+    // An engine's own error text stays in the lab.
+    expect(describeExportError(new NoEngineError("VideoEncoder: codec reclaimed", PIECES), null)).toEqual({
+      message: PIECES,
+      hint: "The fast engine can't make it either (it ran into a problem with this video).",
+    });
+    // WebM the fast engine can't make, but MP4 it can.
+    expect(describeExportError(new NoEngineError("This browser can't encode Opus audio for WebM.", REVERSE, true), null)).toEqual({
+      message: REVERSE,
+      hint: "The fast engine can't make it either (it can't encode WebM sound). Choose MP4 and the fast engine can.",
+    });
+  });
+
+  test("a reverse that's too long says the limit and how to get under it", () => {
+    expect(describeExportError(new ReverseTooLongError(180), null)).toEqual({
+      message: "Reverse works on up to 180 seconds of video.",
+      hint: "Trim the clip shorter, or turn Reverse off.",
+    });
+    expect(describeExportError(new ReverseTooLongError(60), 5_000_000)?.message).toBe("Reverse works on up to 60 seconds of video.");
+  });
 });
 
 describe("describeStatus", () => {
@@ -116,6 +158,10 @@ describe("describeStatus", () => {
       "Switching to the backup engine: no codec"
     );
     expect(describeStatus({ phase: "probing" })).toBe("Reading the video…");
+  });
+  test("names the part being made", () => {
+    expect(describeStatus({ phase: "part", index: 2, count: 3 })).toBe("Part 2 of 3");
+    expect(describeStudioStatus({ phase: "part", index: 2, count: 3 })).toBe("Part 2 of 3");
   });
 });
 
@@ -146,8 +192,8 @@ describe("fallbackReasonText", () => {
     canEncodeAudio: async () => true,
     ...over,
   });
-  const reasonOf = async (info: VideoInfo, container: "mp4" | "webm", e: DeviceEncoders) => {
-    const check = await checkFastEngine(info, plan, container, e);
+  const reasonOf = async (info: VideoInfo, container: "mp4" | "webm", e: DeviceEncoders, timeline: TimelineJob | null = null) => {
+    const check = await checkFastEngine(info, plan, container, e, timeline);
     if (check.ok) throw new Error("expected the fast engine to refuse");
     return check.reason;
   };
@@ -165,6 +211,21 @@ describe("fallbackReasonText", () => {
     expect(fallbackReasonText(await reasonOf(INFO, "mp4", encoders({ canEncodeVideo: async () => false })))).toBe(
       "it can't encode H.264 at 3840×2160"
     );
+    const merge: TimelineJob = {
+      clips: [
+        { file: new File([], "a.mp4"), info: INFO, crop: null, fit: null },
+        { file: new File([], "b.avi"), info: { ...INFO, readableByMediabunny: false }, crop: null, fit: null },
+      ],
+      segments: [],
+      totalSec: 12,
+      window: { start: 0, end: 12 },
+      volume: 1,
+      fadeInSec: 0,
+      fadeOutSec: 0,
+      text: null,
+      watermark: null,
+    };
+    expect(fallbackReasonText(await reasonOf(INFO, "mp4", encoders(), merge))).toBe("it can't read clip 2");
   });
 
   test("an engine's error text never reaches the dialog", () => {

@@ -1,10 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
 import { maxVideoBps, nextVideoBps } from "@/lib/video/bitrate";
-import type { EncodeJob, SupportCheck, VideoEngine, VideoInfo } from "@/lib/video/engines/types";
+import { buildSegments } from "@/lib/video/compose-plan";
+import type { EncodeJob, SupportCheck, TimelineJob, VideoEngine, VideoInfo } from "@/lib/video/engines/types";
 import {
   EngineUnsupportedError,
   ExportCanceledError,
+  InvalidEditError,
   InvalidSizeError,
+  NoEngineError,
   TargetNotReachedError,
   TargetTooSmallError,
 } from "@/lib/video/errors";
@@ -16,6 +19,7 @@ import {
   type ExportDeps,
   type ExportOptions,
   type ExportStatus,
+  type ProbeOptions,
 } from "@/lib/video/export";
 import { BASE_RECIPE, MB, type EditRecipe } from "@/lib/video/recipe";
 
@@ -287,6 +291,35 @@ describe("WebM the fast engine can't make, when MP4 it can (W1)", () => {
     await exportVideo(recipe({ container: "webm" }), { confirmFallback }, deps(failsPartway, fakeEngine("ffmpeg")));
     expect(asked.map((q) => q.mp4Instead)).toEqual([undefined, undefined]);
   });
+
+  test("MP4 instead of WebM: a fast failure still offers the backup", async () => {
+    const wc = noWebm();
+    wc.encode = async (job) => {
+      wc.jobs.push(job);
+      throw new Error("boom");
+    };
+    const ff = fakeEngine("ffmpeg");
+    const asked: Question[] = [];
+    const answers: ("mp4" | "continue")[] = ["mp4", "continue"];
+    const result = await exportVideo(
+      recipe({ container: "webm" }),
+      {
+        confirmFallback: async (q) => {
+          asked.push(q);
+          return answers[asked.length - 1];
+        },
+      },
+      deps(wc, ff)
+    );
+    expect(asked).toEqual([
+      { reason: OPUS, estimatedSec: 675, mp4Instead: true },
+      { reason: "boom", estimatedSec: 675 },
+    ]);
+    expect(wc.jobs.map((j) => j.container)).toEqual(["mp4"]);
+    // The backup makes what was asked for: WebM.
+    expect(ff.jobs.map((j) => j.container)).toEqual(["webm"]);
+    expect(result).toMatchObject({ engine: "ffmpeg", fileName: "Trip-zimonza.webm" });
+  });
 });
 
 describe("target size loop", () => {
@@ -391,6 +424,26 @@ describe("cancel", () => {
       exportVideo(recipe(), { signal: controller.signal }, deps(wc, fakeEngine("ffmpeg")))
     ).rejects.toBeInstanceOf(ExportCanceledError);
     expect(wc.jobs).toHaveLength(0);
+  });
+
+  test("an edit no engine can make fails without offering the backup", async () => {
+    const unreadable = new InvalidEditError("The watermark image can't be read. Use a PNG or JPG file.");
+    const wc = fakeEngine("webcodecs", { error: unreadable });
+    const ff = fakeEngine("ffmpeg");
+    let asked = false;
+    const run = exportVideo(
+      recipe({ watermark: { image: new Blob(["x"]), widthPct: 20, opacity: 1, position: { anchor: "top-right" } } }),
+      {
+        confirmFallback: async () => {
+          asked = true;
+          return "continue";
+        },
+      },
+      deps(wc, ff)
+    );
+    await expect(run).rejects.toBe(unreadable);
+    expect(asked).toBe(false);
+    expect(ff.jobs).toHaveLength(0);
   });
 
   test("a cancel during encoding is not treated as a failure to fall back from", async () => {
@@ -643,5 +696,397 @@ describe("a sample never competes with an export", () => {
     const failing = fakeEngine("webcodecs", { error: new Error("boom") });
     await expect(exportVideo(recipe(), { engine: "webcodecs" }, deps(failing, fakeEngine("ffmpeg")))).rejects.toThrow("boom");
     expect(await previewSample(recipe(), 30, {}, deps(fakeEngine("webcodecs"), fakeEngine("ffmpeg")))).not.toBeNull();
+  });
+});
+
+/** A probe that answers per file name (INFO otherwise) and remembers what it was asked. */
+function probeByName(infos: Record<string, VideoInfo>) {
+  const calls: { name: string; options?: ProbeOptions }[] = [];
+  const probe = async (file: File, options?: ProbeOptions) => {
+    calls.push({ name: file.name, options });
+    return infos[file.name] ?? INFO;
+  };
+  return { probe, calls };
+}
+
+const clip = (name: string, size = 50_000_000) => ({ file: sizedFile(name, size), trim: null, crop: null });
+
+/** Remembers the timeline each precheck was given. */
+function recordPrechecks(engine: FakeEngine): (TimelineJob | null | undefined)[] {
+  const seen: (TimelineJob | null | undefined)[] = [];
+  const inner = engine.precheck;
+  engine.precheck = async (info, plan, container, timeline) => {
+    seen.push(timeline);
+    return inner(info, plan, container, timeline);
+  };
+  return seen;
+}
+
+describe("timelines", () => {
+  const CLIP2: VideoInfo = { ...INFO, durationSec: 30 };
+
+  test("probes every clip and hands engines one timeline", async () => {
+    const { probe, calls } = probeByName({ "B.mp4": CLIP2 });
+    const wc = fakeEngine("webcodecs");
+    const prechecks = recordPrechecks(wc);
+    const result = await exportVideo(
+      recipe({ moreClips: [clip("B.mp4")] }),
+      {},
+      { probe, engines: { webcodecs: wc, ffmpeg: fakeEngine("ffmpeg") } }
+    );
+    expect(calls.map((c) => c.name)).toEqual(["Trip.MOV", "B.mp4"]);
+    expect(wc.jobs).toHaveLength(1);
+    const timeline = wc.jobs[0].timeline!;
+    expect(timeline.clips.map((c) => c.file.name)).toEqual(["Trip.MOV", "B.mp4"]);
+    expect(timeline.clips.map((c) => c.info)).toEqual([INFO, CLIP2]);
+    expect(timeline.segments).toEqual(buildSegments([{ start: 0, end: 60 }, { start: 0, end: 30 }], 1, false, 1));
+    expect(timeline).toMatchObject({
+      totalSec: 90,
+      window: { start: 0, end: 90 },
+      volume: 1,
+      fadeInSec: 0,
+      fadeOutSec: 0,
+      text: null,
+      watermark: null,
+    });
+    // The fast engine's precheck sees every clip.
+    expect(prechecks[0]?.clips).toHaveLength(2);
+    expect(result).toMatchObject({ engine: "webcodecs", fileName: "Trip-zimonza.mp4" });
+    expect(result.parts).toEqual([{ blob: result.blob, fileName: "Trip-zimonza.mp4", startSec: 0, endSec: 90 }]);
+  });
+
+  test("each clip's trim, crop and fit, and the whole-output edits, reach the timeline", async () => {
+    const PORTRAIT: VideoInfo = { ...INFO, width: 1080, height: 1920, durationSec: 30 };
+    const { probe } = probeByName({ "B.mp4": PORTRAIT });
+    const wc = fakeEngine("webcodecs");
+    const text = { text: "Hi", sizePct: 5, color: "#ffffff", box: false, position: { anchor: "bottom" as const } };
+    await exportVideo(
+      recipe({
+        trim: { start: 10, end: 20 },
+        moreClips: [{ file: sizedFile("B.mp4", 50_000_000), trim: { start: 5, end: 15 }, crop: { left: 0, top: 0, width: 1080, height: 1080 } }],
+        speed: 2,
+        reverse: true,
+        loop: 2,
+        volume: 1.5,
+        fadeInSec: 1,
+        fadeOutSec: 1,
+        text,
+        rotate: 90,
+        flipH: true,
+      }),
+      {},
+      { probe, engines: { webcodecs: wc, ffmpeg: fakeEngine("ffmpeg") } }
+    );
+    const job = wc.jobs[0];
+    const timeline = job.timeline!;
+    expect(timeline.segments).toEqual(buildSegments([{ start: 10, end: 20 }, { start: 5, end: 15 }], 2, true, 2));
+    expect(timeline).toMatchObject({ totalSec: 20, window: { start: 0, end: 20 }, volume: 1.5, fadeInSec: 1, fadeOutSec: 1, text });
+    // Clip 1 turned is 1080×1920; clip 2 (portrait 1080×1920, turned to 1920×1080) is cropped square,
+    // which isn't the output's shape, so it gets the blurred background.
+    expect(timeline.clips[1]).toMatchObject({ crop: { left: 0, top: 0, width: 1080, height: 1080 }, fit: "blur" });
+    expect(job.edits).toMatchObject({ rotate: 90, flipH: true, flipV: false });
+  });
+
+  test("the export's signal reaches every probe", async () => {
+    const { probe, calls } = probeByName({ "B.mp4": CLIP2 });
+    const controller = new AbortController();
+    await exportVideo(
+      recipe({ moreClips: [clip("B.mp4")] }),
+      { signal: controller.signal },
+      { probe, engines: { webcodecs: fakeEngine("webcodecs"), ffmpeg: fakeEngine("ffmpeg") } }
+    );
+    expect(calls.map((c) => c.options?.signal)).toEqual([controller.signal, controller.signal]);
+  });
+
+  test("a clip the fast engine can't read sends the whole job to the backup", async () => {
+    const { probe } = probeByName({ "B.avi": { ...CLIP2, readableByMediabunny: false } });
+    const wc = fakeEngine("webcodecs");
+    wc.precheck = async (_i, _p, _c, timeline) =>
+      timeline?.clips.some((c) => !c.info.readableByMediabunny)
+        ? { ok: false, reason: "The fast engine can't read clip 2." }
+        : { ok: true };
+    const ff = fakeEngine("ffmpeg");
+    const ffPrechecks = recordPrechecks(ff);
+    const asked: string[] = [];
+    const result = await exportVideo(
+      recipe({ moreClips: [clip("B.avi")] }),
+      {
+        confirmFallback: async (q) => {
+          asked.push(q.reason);
+          return "continue";
+        },
+      },
+      { probe, engines: { webcodecs: wc, ffmpeg: ff } }
+    );
+    expect(asked).toEqual(["The fast engine can't read clip 2."]);
+    expect(result.engine).toBe("ffmpeg");
+    expect(wc.jobs).toHaveLength(0);
+    expect(ff.jobs).toHaveLength(1);
+    expect(ff.jobs[0].timeline!.clips.map((c) => c.file.name)).toEqual(["Trip.MOV", "B.avi"]);
+    expect(ffPrechecks[0]?.window).toEqual({ start: 0, end: 90 });
+  });
+
+  test("plain recipes send timeline null", async () => {
+    const wc = fakeEngine("webcodecs");
+    const prechecks = recordPrechecks(wc);
+    await exportVideo(recipe({ trim: { start: 5, end: 25 } }), {}, deps(wc, fakeEngine("ffmpeg")));
+    expect(wc.jobs[0].timeline).toBeNull();
+    expect(wc.jobs[0].trim).toEqual({ start: 5, end: 25 });
+    expect(prechecks).toEqual([null]);
+  });
+
+  test("timeline sample covers 3 s of output around atSec", async () => {
+    const FOUR: VideoInfo = { ...INFO, durationSec: 4 };
+    const { probe } = probeByName({ "Trip.MOV": FOUR, "B.mp4": FOUR });
+    const wc = fakeEngine("webcodecs");
+    const r = await previewSample(
+      recipe({ moreClips: [clip("B.mp4")] }),
+      5,
+      {},
+      { probe, engines: { webcodecs: wc, ffmpeg: fakeEngine("ffmpeg") } }
+    );
+    expect(r!.window).toEqual({ start: 3.5, end: 6.5 });
+    expect(wc.jobs[0].timeline).toMatchObject({ window: { start: 3.5, end: 6.5 }, totalSec: 8 });
+  });
+});
+
+describe("split into parts", () => {
+  const LONG: VideoInfo = { ...INFO, durationSec: 200 };
+  const TARGET_10 = { kind: "target", bytes: 10 * MB } as const;
+
+  test("split with target gives parts each under target", async () => {
+    const wc = fakeEngine("webcodecs", { sizes: [9_500_000] });
+    const statuses: ExportStatus[] = [];
+    const result = await exportVideo(
+      recipe({ splitSec: 90, size: TARGET_10 }),
+      { onStatus: (s) => statuses.push(s) },
+      deps(wc, fakeEngine("ffmpeg"), LONG)
+    );
+    expect(wc.jobs).toHaveLength(3);
+    // A split alone isn't a timeline edit: each part runs on the plain path as a trim.
+    expect(wc.jobs.map((j) => j.timeline)).toEqual([null, null, null]);
+    expect(wc.jobs.map((j) => j.trim)).toEqual([
+      { start: 0, end: 90 },
+      { start: 90, end: 180 },
+      { start: 180, end: 200 },
+    ]);
+    expect(result.parts.map((p) => [p.startSec, p.endSec])).toEqual([
+      [0, 90],
+      [90, 180],
+      [180, 200],
+    ]);
+    for (const part of result.parts) expect(part.blob.size).toBeLessThanOrEqual(10 * MB);
+    expect(result.parts.map((p) => p.fileName)).toEqual([
+      "Trip-zimonza-part1.mp4",
+      "Trip-zimonza-part2.mp4",
+      "Trip-zimonza-part3.mp4",
+    ]);
+    expect(result.blob).toBe(result.parts[0].blob);
+    expect(result.fileName).toBe("Trip-zimonza-part1.mp4");
+    expect(result.attempts).toBe(3);
+    // Each part's status comes just before its encode.
+    const encoding = { phase: "encoding", engine: "webcodecs", attempt: 1 };
+    expect(statuses.filter((s) => s.phase === "part" || s.phase === "encoding")).toEqual([
+      { phase: "part", index: 1, count: 3 },
+      encoding,
+      { phase: "part", index: 2, count: 3 },
+      encoding,
+      { phase: "part", index: 3, count: 3 },
+      encoding,
+    ]);
+  });
+
+  test("each part's target passes are sized by that part's length and start from the shared plan", async () => {
+    const wc = fakeEngine("webcodecs", { sizes: [11_000_000, 9_500_000, 9_500_000] });
+    await exportVideo(
+      recipe({ splitSec: 50, size: TARGET_10 }),
+      {},
+      deps(wc, fakeEngine("ffmpeg"), { ...INFO, durationSec: 100 })
+    );
+    expect(wc.jobs).toHaveLength(3);
+    expect(wc.jobs[1].plan.videoBps).toBe(
+      nextVideoBps({
+        prevVideoBps: wc.jobs[0].plan.videoBps,
+        actualBytes: 11_000_000,
+        targetBytes: 10 * MB,
+        audioBps: 128_000,
+        durationSec: 50,
+      })
+    );
+    expect(wc.jobs[2].plan).toEqual(wc.jobs[0].plan);
+    expect(wc.jobs[2].trim).toEqual({ start: 50, end: 100 });
+  });
+
+  test("a plain split shifts each part by clip 1's trim start", async () => {
+    const wc = fakeEngine("webcodecs");
+    await exportVideo(
+      recipe({ trim: { start: 25, end: 225 }, splitSec: 90 }),
+      {},
+      deps(wc, fakeEngine("ffmpeg"), { ...INFO, durationSec: 250 })
+    );
+    expect(wc.jobs.map((j) => j.trim)).toEqual([
+      { start: 25, end: 115 },
+      { start: 115, end: 205 },
+      { start: 205, end: 225 },
+    ]);
+  });
+
+  test("a timeline split sends each part's window through the composer", async () => {
+    const wc = fakeEngine("webcodecs");
+    const result = await exportVideo(recipe({ speed: 2, splitSec: 40 }), {}, deps(wc, fakeEngine("ffmpeg"), LONG));
+    const segments = buildSegments([{ start: 0, end: 200 }], 2, false, 1);
+    expect(wc.jobs.map((j) => j.timeline?.window)).toEqual([
+      { start: 0, end: 40 },
+      { start: 40, end: 80 },
+      { start: 80, end: 100 },
+    ]);
+    for (const job of wc.jobs) expect(job.timeline).toMatchObject({ segments, totalSec: 100 });
+    expect(result.parts.map((p) => [p.fileName, p.startSec, p.endSec])).toEqual([
+      ["Trip-zimonza-part1.mp4", 0, 40],
+      ["Trip-zimonza-part2.mp4", 40, 80],
+      ["Trip-zimonza-part3.mp4", 80, 100],
+    ]);
+  });
+
+  test("one part: no part status and no part number", async () => {
+    const statuses: ExportStatus[] = [];
+    const result = await exportVideo(
+      recipe({ splitSec: 90 }),
+      { onStatus: (s) => statuses.push(s) },
+      deps(fakeEngine("webcodecs"), fakeEngine("ffmpeg"))
+    );
+    expect(result.parts.map((p) => p.fileName)).toEqual(["Trip-zimonza.mp4"]);
+    expect(statuses.some((s) => s.phase === "part")).toBe(false);
+  });
+
+  test("a sample's estimate adds up every part, each capped at the target", async () => {
+    const wc = fakeEngine("webcodecs");
+    const r = await previewSample(recipe({ splitSec: 90, size: TARGET_10 }), 30, {}, deps(wc, fakeEngine("ffmpeg"), LONG));
+    // A plain split's sample is still in clip time.
+    expect(wc.jobs[0].trim).toEqual({ start: 28.5, end: 31.5 });
+    const part = (sec: number) => Math.min(10 * MB, Math.round(((r!.plan.videoBps + r!.plan.audioBps) * sec) / 8));
+    expect(r!.estimatedBytes).toBe(part(90) * 2 + part(20));
+    expect(r!.estimatedBytes).toBeGreaterThan(10 * MB);
+  });
+});
+
+describe("the backup engine's own precheck", () => {
+  const PIECES = "The backup engine can join up to 12 pieces. Use fewer clips or loops.";
+  const REVERSE = "This reverse is too long for the backup engine at this size.";
+
+  test("the backup precheck's smaller size is tried before giving up", async () => {
+    const wc = fakeEngine("webcodecs", { precheck: { ok: false, reason: "no encoder" } });
+    const ff = fakeEngine("ffmpeg");
+    ff.precheck = async (_i, plan) =>
+      Math.min(plan.width, plan.height) <= 720 ? { ok: true } : { ok: false, reason: REVERSE, smallerMayWork: true };
+    const statuses: ExportStatus[] = [];
+    const asked: number[] = [];
+    const result = await exportVideo(
+      recipe(),
+      {
+        onStatus: (s) => statuses.push(s),
+        confirmFallback: async (q) => {
+          asked.push(q.estimatedSec);
+          return "continue";
+        },
+      },
+      deps(wc, ff)
+    );
+    expect(ff.jobs).toHaveLength(1);
+    expect(ff.jobs[0].plan).toMatchObject({ width: 1280, height: 720, steppedDown: true });
+    expect(result).toMatchObject({ engine: "ffmpeg", width: 1280, height: 720, steppedDown: true });
+    // The question's estimate is for the size that will run.
+    expect(asked).toEqual([300]);
+    expect(statuses).toContainEqual({ phase: "smaller", width: 1280, height: 720, reason: REVERSE });
+  });
+
+  test("a backup precheck that can't pass explains why, with the fast engine's reason too", async () => {
+    const wc = fakeEngine("webcodecs", { precheck: { ok: false, reason: "no encoder" } });
+    const ff = fakeEngine("ffmpeg", { precheck: { ok: false, reason: PIECES } });
+    let asked = false;
+    const run = exportVideo(
+      recipe(),
+      {
+        confirmFallback: async () => {
+          asked = true;
+          return "continue";
+        },
+      },
+      deps(wc, ff)
+    );
+    await expect(run).rejects.toBeInstanceOf(EngineUnsupportedError);
+    await expect(run).rejects.toMatchObject({ fastReason: "no encoder", backupReason: PIECES, mp4Instead: false });
+    await expect(run).rejects.toThrow(PIECES);
+    await expect(run).rejects.toThrow("no encoder");
+    expect(asked).toBe(false);
+    expect(ff.jobs).toHaveLength(0);
+  });
+
+  test("WebM offered as MP4 isn't asked about when the backup can't run either", async () => {
+    const OPUS = "This browser can't encode Opus audio for WebM.";
+    const wc = fakeEngine("webcodecs");
+    wc.precheck = async (_i, _p, container) => (container === "webm" ? { ok: false, reason: OPUS } : { ok: true });
+    const ff = fakeEngine("ffmpeg", { precheck: { ok: false, reason: PIECES } });
+    const statuses: ExportStatus[] = [];
+    let asked = false;
+    const run = exportVideo(
+      recipe({ container: "webm" }),
+      {
+        onStatus: (s) => statuses.push(s),
+        confirmFallback: async () => {
+          asked = true;
+          return "mp4";
+        },
+      },
+      deps(wc, ff)
+    );
+    // The error names both reasons and that MP4 would work, instead of a question whose "continue" can't.
+    await expect(run).rejects.toBeInstanceOf(NoEngineError);
+    await expect(run).rejects.toMatchObject({ fastReason: OPUS, backupReason: PIECES, mp4Instead: true });
+    expect(asked).toBe(false);
+    expect(statuses.map((s) => s.phase)).not.toContain("fallback");
+    expect(wc.jobs).toHaveLength(0);
+    expect(ff.jobs).toHaveLength(0);
+  });
+
+  test("when no smaller size passes either, it says why", async () => {
+    const wc = fakeEngine("webcodecs", { precheck: { ok: false, reason: "no encoder" } });
+    const ff = fakeEngine("ffmpeg", { precheck: { ok: false, reason: REVERSE, smallerMayWork: true } });
+    await expect(exportVideo(recipe(), {}, deps(wc, ff))).rejects.toThrow(REVERSE);
+    expect(ff.jobs).toHaveLength(0);
+  });
+
+  test("a fast failure partway also checks the backup first, and keeps the fast error", async () => {
+    const boom = new Error("boom");
+    const wc = fakeEngine("webcodecs", { error: boom });
+    const ff = fakeEngine("ffmpeg", { precheck: { ok: false, reason: PIECES } });
+    let asked = false;
+    const run = exportVideo(recipe(), { confirmFallback: async () => ((asked = true), "continue") }, deps(wc, ff));
+    await expect(run).rejects.toBeInstanceOf(NoEngineError);
+    await expect(run).rejects.toMatchObject({ fastReason: "boom", backupReason: PIECES, mp4Instead: false, cause: boom });
+    await expect(run).rejects.toThrow(PIECES);
+    expect(asked).toBe(false);
+    expect(ff.jobs).toHaveLength(0);
+  });
+
+  test("forcing the backup engine keeps to its limits too", async () => {
+    const ff = fakeEngine("ffmpeg", { precheck: { ok: false, reason: PIECES } });
+    await expect(exportVideo(recipe(), { engine: "ffmpeg" }, deps(fakeEngine("webcodecs"), ff))).rejects.toBeInstanceOf(
+      EngineUnsupportedError
+    );
+    expect(ff.jobs).toHaveLength(0);
+  });
+
+  test("the backup precheck checks every part's window", async () => {
+    const wc = fakeEngine("webcodecs", { precheck: { ok: false, reason: "no encoder" } });
+    const ff = fakeEngine("ffmpeg");
+    const seen = recordPrechecks(ff);
+    await exportVideo(recipe({ speed: 2, splitSec: 40 }), {}, deps(wc, ff, { ...INFO, durationSec: 200 }));
+    expect(seen.map((t) => t?.window)).toEqual([
+      { start: 0, end: 40 },
+      { start: 40, end: 80 },
+      { start: 80, end: 100 },
+    ]);
+    expect(ff.jobs).toHaveLength(3);
   });
 });

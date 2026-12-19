@@ -112,13 +112,25 @@ const SOUND_RATE = 48000;
 const NORMALISE_SOUND = `aresample=${SOUND_RATE},aformat=channel_layouts=stereo:sample_fmts=fltp`;
 /** Peak the limiter allows after a volume boost (the fast engine soft-limits too). */
 const LIMIT = 0.97;
+/** Slack for comparing piece lengths computed in floating point. */
+const EPS = 1e-6;
+
+/**
+ * The window's pieces the backup engine encodes: `windowSegments` without the pieces shorter than one
+ * output frame. Such a sliver (a part edge just past a clip edge) holds no frame of its own, and its
+ * `-t` can round to 0, which ffmpeg reads as no limit. Its picture and its sound are both left out, so
+ * they stay in step; the part is shorter by under one frame.
+ */
+function backupPieces(timeline: TimelineJob): Segment[] {
+  return windowSegments(timeline.segments, timeline.window).filter((p) => p.outEnd - p.outStart >= 1 / OUTPUT_FPS - EPS);
+}
 
 /**
  * Whether the backup engine can run this timeline's window: at most `BACKUP_MAX_PIECES` pieces, and
  * reversed pieces whose output-size frames fit `BACKUP_REVERSE_BYTES` (a smaller size may).
  */
 export function backupTimelineCheck(plan: EncodePlan, timeline: TimelineJob): SupportCheck {
-  const pieces = windowSegments(timeline.segments, timeline.window);
+  const pieces = backupPieces(timeline);
   if (pieces.length > BACKUP_MAX_PIECES) {
     return { ok: false, reason: "The backup engine can join up to 12 pieces. Use fewer clips or loops." };
   }
@@ -133,23 +145,30 @@ export function backupTimelineCheck(plan: EncodePlan, timeline: TimelineJob): Su
 }
 
 /**
- * The piece's picture as `[v{k}]`: turned, flipped, cropped and fitted (`buildVideoFilter`), then for
- * speed ≠ 1 or reverse re-timed to 30 fps, and reversed last, so `reverse` holds exactly the output's
- * frames at the output size (what `backupTimelineCheck` counts).
+ * The piece's picture as `[v{k}]`: turned, flipped, cropped and fitted (`buildVideoFilter`); for
+ * speed ≠ 1 or reverse also re-timed to 30 fps, and reversed last, so `reverse` holds exactly the
+ * output's frames at the output size (what `backupTimelineCheck` counts). The re-timing comes first
+ * when it thins frames out (speed ≥ 1; at 4× most frames go, and phone clips run at 30 fps or more),
+ * so the frames `fps` drops are never turned, scaled or blurred. In slow motion `fps` repeats frames,
+ * so a plain or cover piece re-times after the fit, which then scales each source frame once. A blur
+ * piece always re-times first: the blur graph's `overlay` leaves the last frame without a duration,
+ * and an `fps` after it drops that frame (and its repeats: 2 frames at 0.5×, 4 at 0.25×).
  */
 function pieceVideo(k: number, seg: Segment, clip: ComposeClip, turn: Turn, out: Size): string {
-  const tail = [
+  const retime = [
     ...(seg.speed !== 1 ? [`setpts=PTS/${num(seg.speed)}`] : []),
     ...(needsResample(seg) ? [`fps=${OUTPUT_FPS}`] : []),
-    ...(seg.reverse ? ["reverse"] : []),
   ];
   const filter = buildVideoFilter({ ...turn, crop: clip.crop, fit: clip.fit }, out);
+  const retimeFirst = seg.speed >= 1 || filter.complex;
+  const tail = [...(retimeFirst ? [] : retime), ...(seg.reverse ? ["reverse"] : [])];
+  const input = `[${k}:v]${(retimeFirst ? retime : []).map((f) => `${f},`).join("")}`;
   const end = `${tail.map((f) => `,${f}`).join("")}[v${k}]`;
-  if (!filter.complex) return `[${k}:v]${filter.graph}${end}`;
+  if (!filter.complex) return `${input}${filter.graph}${end}`;
   // The blur graph reads [0:v] and ends at [v]: read this piece's input and make its labels its own.
   const graph = filter.graph
     .replace(/\[([a-z]+)\]/g, `[p${k}$1]`)
-    .replace("[0:v]", `[${k}:v]`)
+    .replace("[0:v]", input)
     .replace(/\[p\d+v\]$/, "");
   return graph + end;
 }
@@ -189,7 +208,8 @@ function fades(timeline: TimelineJob, kind: "fade" | "afade", setpts: "setpts" |
 }
 
 /**
- * ffmpeg command for a timeline's window. Each windowed segment is its own input, seeked with `-ss`/`-t`
+ * ffmpeg command for a timeline's window. Each windowed segment of at least one output frame
+ * (`backupPieces`) is its own input, seeked with `-ss`/`-t`
  * (clip-relative, as ffmpeg's `-ss` is relative to the file's start time), so several inputs may read the
  * same file. `inPaths[i]` is clip i. Every piece is fitted to the plan size and re-timed, the pieces are
  * joined with `concat`, then the overlay (input `overlayPath`, one picture the size of the output), the
@@ -206,7 +226,7 @@ export function buildTimelineArgs(a: {
   container: Container;
 }): string[] {
   const { timeline, plan } = a;
-  const pieces = windowSegments(timeline.segments, timeline.window);
+  const pieces = backupPieces(timeline);
   if (pieces.length === 0) throw new Error("The timeline has no video in this window.");
   const withAudio = plan.audioBps > 0;
   const size = { width: plan.width, height: plan.height };

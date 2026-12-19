@@ -61,6 +61,29 @@ describe("webcodecsEngine.encode", () => {
     expect(m.boxes.indexOf("moov")).toBeLessThan(m.boxes.indexOf("mdat"));
   });
 
+  test("a progress callback that throws still produces a whole, valid file", async () => {
+    const file = await makeTestClip({ seconds: 2, width: 640, height: 360, audio: true });
+    const info = await probeWithMediabunny(file);
+    let calls = 0;
+    const out = await webcodecsEngine.encode(
+      job({
+        file,
+        info,
+        trim: null,
+        plan: { width: 320, height: 180, videoBps: 300_000, audioBps: 96_000, steppedDown: false },
+        onProgress: () => {
+          calls++;
+          throw new Error("progress UI broke");
+        },
+      })
+    );
+    expect(calls).toBeGreaterThan(1);
+    const m = await inspectMp4(out);
+    expect(m).toMatchObject({ videoCodec: "avc", audioCodec: "aac", width: 320, height: 180 });
+    expect(m.videoFrames).toBe(60);
+    expect(m.durationSec).toBeGreaterThan(1.9);
+  });
+
   test("a clip without audio produces no audio track", async () => {
     const file = await makeTestClip({ seconds: 2, width: 640, height: 360, audio: false });
     const info = await probeWithMediabunny(file);
@@ -97,6 +120,81 @@ describe("webcodecsEngine.encode", () => {
       job({ file, info, trim: null, plan: { width: 640, height: 360, videoBps: 3_000_000, audioBps: 0, steppedDown: false } })
     );
     expect(out.size).toBeLessThanOrEqual(1.2 * ((3_000_000 * 3) / 8));
+  });
+
+  test("progress tracks encoded output", async () => {
+    const file = await makeTestClip({ seconds: 6, width: 1080, height: 1920, audio: true, noise: true });
+    const info = await probeWithMediabunny(file);
+    const reports: { ms: number; p: number }[] = [];
+    const started = performance.now();
+    await webcodecsEngine.encode(
+      job({
+        file,
+        info,
+        trim: null,
+        plan: { width: 1080, height: 1920, videoBps: 8_000_000, audioBps: 128_000, steppedDown: false },
+        onProgress: (p) => reports.push({ ms: performance.now() - started, p }),
+      })
+    );
+    const total = performance.now() - started;
+    const early = reports.filter((r) => r.p >= 0.9 && r.ms < 0.6 * total);
+    expect(early, `0.9+ reported early (total ${Math.round(total)} ms)`).toEqual([]);
+    expect(reports.at(-1)?.p).toBeGreaterThanOrEqual(0.9);
+  });
+
+  test("progress follows encoded output when the encoder lags behind the frames it was given", async () => {
+    // Like a phone's platform encoder: frames leave the WebCodecs queue at once (so nothing holds the
+    // input back), but the encoded chunks only come out at the end. They are handed out one per task
+    // (MessageChannel, which background frames don't throttle the way they throttle timers).
+    // The source clip is made with the real encoder first.
+    const file = await makeTestClip({ seconds: 3, width: 320, height: 240, audio: true });
+    const info = await probeWithMediabunny(file);
+    const RealEncoder = globalThis.VideoEncoder;
+    let deliveredEndSec = 0;
+    const nextTask = () =>
+      new Promise<void>((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => resolve();
+        channel.port2.postMessage(null);
+      });
+    class LaggingEncoder extends RealEncoder {
+      private held: [EncodedVideoChunk, EncodedVideoChunkMetadata | undefined][] = [];
+      private deliver: VideoEncoderInit["output"];
+      constructor(init: VideoEncoderInit) {
+        let self: LaggingEncoder | null = null;
+        super({ output: (chunk, meta) => void self!.held.push([chunk, meta]), error: init.error });
+        self = this;
+        this.deliver = init.output;
+      }
+      override async flush(): Promise<void> {
+        await super.flush();
+        for (const [chunk, meta] of this.held.splice(0)) {
+          await nextTask();
+          deliveredEndSec = Math.max(deliveredEndSec, (chunk.timestamp + (chunk.duration ?? 0)) / 1e6);
+          this.deliver(chunk, meta);
+        }
+      }
+    }
+    globalThis.VideoEncoder = LaggingEncoder;
+    try {
+      const reports: { p: number; deliveredEndSec: number }[] = [];
+      await webcodecsEngine.encode(
+        job({
+          file,
+          info,
+          trim: null,
+          plan: { width: 320, height: 240, videoBps: 500_000, audioBps: 96_000, steppedDown: false },
+          onProgress: (p) => reports.push({ p, deliveredEndSec }),
+        })
+      );
+      // Never ahead of the output that exists (one frame of slack for a chunk without a duration).
+      const ahead = reports.filter((r) => r.p < 1 && r.p * info.durationSec > r.deliveredEndSec + 1 / 30 + 1e-6);
+      expect(ahead.slice(0, 3), `${ahead.length} reports ahead of the encoded output`).toEqual([]);
+      expect(reports.filter((r) => r.p < 1).at(-1)?.p).toBeGreaterThanOrEqual(0.9);
+      expect(reports.at(-1)?.p).toBe(1);
+    } finally {
+      globalThis.VideoEncoder = RealEncoder;
+    }
   });
 
   test("aborting rejects with ExportCanceledError", async () => {

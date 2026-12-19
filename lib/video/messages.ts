@@ -2,8 +2,11 @@
 import type { VideoInfo } from "@/lib/video/engines/types";
 import {
   ExportCanceledError,
+  InvalidEditError,
   InvalidSizeError,
   InvalidTrimError,
+  NoEngineError,
+  ReverseTooLongError,
   TargetNotReachedError,
   TargetTooSmallError,
 } from "@/lib/video/errors";
@@ -46,6 +49,8 @@ export function describeStatus(s: ExportStatus): string {
       return `Reading with the backup engine: ${s.reason}`;
     case "fallback":
       return `Switching to the backup engine: ${s.reason}`;
+    case "part":
+      return `Part ${s.index} of ${s.count}`;
   }
 }
 
@@ -79,6 +84,7 @@ export function describeStudioStatus(s: ExportStatus): string {
 const FALLBACK_REASONS: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^This browser has no built-in video encoder\.$/, () => "it has no built-in video encoder"],
   [/^The fast engine can't read this file type\.$/, () => "it can't read this file type"],
+  [/^The fast engine can't read clip (\d+)\.$/, (m) => `it can't read clip ${m[1]}`],
   [/^This browser can't encode Opus audio for WebM\.$/, () => "it can't encode WebM sound"],
   [/^This browser can't encode (H\.264|VP9) at (\d+×\d+)\.$/, (m) => `it can't encode ${m[1]} at ${m[2]}`],
 ];
@@ -138,6 +144,18 @@ export function describeExportError(e: unknown, targetBytes: number | null): { m
   }
   if (e instanceof InvalidTrimError) return { message: "The trimmed part is too short — keep at least 0.1 seconds." };
   if (e instanceof InvalidSizeError) return { message: SIZE_TOO_SMALL };
+  // Its messages are written for the user (an edit out of range, an unreadable watermark), each with its fix.
+  if (e instanceof InvalidEditError) return { message: e.message };
+  // The limit, then both ways under it (the error's own text, shown before export, says only "trim").
+  if (e instanceof ReverseTooLongError) {
+    return { message: `Reverse works on up to ${e.maxSec} seconds of video.`, hint: "Trim the clip shorter, or turn Reverse off." };
+  }
+  // What the backup needs (written for the user, with its fix), then why the fast engine can't, in the
+  // question's plain phrases (an engine's own error text stays in the lab), and MP4 when that would work.
+  if (e instanceof NoEngineError) {
+    const mp4 = e.mp4Instead ? " Choose MP4 and the fast engine can." : "";
+    return { message: e.backupReason, hint: `The fast engine can't make it either (${fallbackReasonText(e.fastReason)}).${mp4}` };
+  }
   if (e instanceof TargetNotReachedError) {
     const target = targetBytes === null ? "the target" : `${(targetBytes / MB).toFixed(1).replace(/\.0$/, "")} MB`;
     return {

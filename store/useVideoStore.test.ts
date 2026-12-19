@@ -35,9 +35,10 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-const result = (): ExportResult => ({
-  blob: new Blob(["out"]),
+const result = (blob = new Blob(["out"])): ExportResult => ({
+  blob,
   fileName: "a-zimonza.mp4",
+  parts: [{ blob, fileName: "a-zimonza.mp4", startSec: 0, endSec: INFO.durationSec }],
   engine: "webcodecs",
   width: 1920,
   height: 1080,

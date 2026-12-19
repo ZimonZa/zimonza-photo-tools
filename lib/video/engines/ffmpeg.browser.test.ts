@@ -453,6 +453,26 @@ describe("ffmpegEngine timeline", () => {
   );
 
   test(
+    "a re-timed blur piece keeps every output frame",
+    async () => {
+      // A square 30 fps clip blurred into 320x240 (the blur needs a short side of 160 or more). Its 2 s play
+      // in 1 s at 2x (30 frames) and in 4 s at 0.5x (120), reversed or not, the last source frame included.
+      const file = await makeTestClip({ seconds: 2, width: 480, height: 480, audio: true });
+      const square: ComposeClip = { file, info: await probeWithFfmpeg(file), crop: null, fit: "blur" };
+      for (const [speed, frames] of [[2, 30], [0.5, 120]] as const) {
+        for (const reverse of [false, true]) {
+          const t = timelineJob([square], { speed, reverse });
+          const out = await ffmpegEngine.encode({ ...t, plan: { ...PLAN, width: 320, height: 240 } });
+          const m = await inspectMp4(out);
+          expect(m).toMatchObject({ width: 320, height: 240, audioCodec: "aac" });
+          expect(m.videoFrames, `speed ${speed} reverse ${reverse}`).toBe(frames);
+        }
+      }
+    },
+    TIMEOUT
+  );
+
+  test(
     "probe aborted while running frees the queue",
     async () => {
       const file = await makeTestClip({ seconds: 1, width: W, height: H, audio: true });

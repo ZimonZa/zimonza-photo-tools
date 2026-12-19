@@ -282,13 +282,15 @@ describe("buildTimelineArgs", () => {
   });
 
   test("speed uses setpts, fps 30 and an atempo chain", () => {
+    // Sped up: re-timed first, so the frames `fps` drops are never turned, scaled or blurred.
     const g = graphOf(args(timeline([clip({ durationSec: 8 })], { speed: 4 })));
-    expect(g).toContain(`[0:v]${SCALE},setpts=PTS/4,fps=30[v0]`);
+    expect(g).toContain(`[0:v]setpts=PTS/4,fps=30,${SCALE}[v0]`);
     expect(g).toContain(`[0:a]atempo=2,atempo=2,${NORMALISE},atrim=duration=2,apad=whole_dur=2[a0]`);
     expect(args(timeline([clip({ durationSec: 8 })], { speed: 4 })).slice(1, 7)).toEqual(["-ss", "0", "-t", "8", "-i", "/in/input0.mp4"]);
 
+    // Slow motion: scaled first, so the frames `fps` repeats aren't scaled again.
     const slow = graphOf(args(timeline([clip({ durationSec: 1 })], { speed: 0.25 })));
-    expect(slow).toContain("setpts=PTS/0.25,fps=30[v0]");
+    expect(slow).toContain(`[0:v]${SCALE},setpts=PTS/0.25,fps=30[v0]`);
     expect(slow).toContain("[0:a]atempo=0.5,atempo=0.5,");
     // Normal speed keeps each frame's own timing: no setpts, no fps.
     const plain = graphOf(args(timeline([clip()])));
@@ -305,14 +307,17 @@ describe("buildTimelineArgs", () => {
       "-ss", "0", "-t", "4", "-i", "/in/input0.mp4",
     ]);
     const g = graphOf(a);
-    // Re-timed to 30 fps first, so it holds exactly the output's frames.
-    expect(g).toContain(`[0:v]${SCALE},fps=30,reverse[v0]`);
+    // Re-timed to 30 fps before scaling, reversed after it: it holds exactly the output's frames.
+    expect(g).toContain(`[0:v]fps=30,${SCALE},reverse[v0]`);
     expect(g).toContain(`[0:a]areverse,${NORMALISE},atrim=duration=2,apad=whole_dur=2[a0]`);
     expect(g.indexOf("scale=")).toBeLessThan(g.indexOf("reverse"));
 
     const fast = graphOf(args(timeline([clip()], { reverse: true, speed: 2 })));
-    expect(fast).toContain(`${SCALE},setpts=PTS/2,fps=30,reverse[v0]`);
+    expect(fast).toContain(`[0:v]setpts=PTS/2,fps=30,${SCALE},reverse[v0]`);
     expect(fast).toContain("[0:a]areverse,atempo=2,");
+
+    const slow = graphOf(args(timeline([clip()], { reverse: true, speed: 0.5 })));
+    expect(slow).toContain(`[0:v]${SCALE},setpts=PTS/0.5,fps=30,reverse[v0]`);
   });
 
   test("a silent clip gets anullsrc of its length", () => {
@@ -390,9 +395,52 @@ describe("buildTimelineArgs", () => {
       "[2:v]transpose=1,hflip,scale=1280:720:force_original_aspect_ratio=increase:flags=bicubic,crop=1280:720,setsar=1,format=yuv420p[v2]"
     );
 
-    // A re-timed blur piece continues from the blur graph's end.
-    const fast = graphOf(args(timeline([clip({}, { fit: "blur" })], { speed: 2 })));
-    expect(fast).toContain("[p0bg][p0fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p,setpts=PTS/2,fps=30[v0]");
+    // A sped-up blur piece is re-timed before the turn, the flips, the crop and the blur graph...
+    const fast = graphOf(
+      args(timeline([clip({}, { crop, fit: "blur" })], { speed: 2 }), { edits: { ...E, rotate: 90, flipH: true } })
+    );
+    expect(fast).toContain("[0:v]setpts=PTS/2,fps=30,transpose=1,hflip,crop=720:720:0:0,split=2[p0bgsrc][p0fgsrc];");
+    expect(fast).toContain("[p0bg][p0fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v0]");
+    // ...and a reversed one reversed after the blur graph's end.
+    const back = graphOf(args(timeline([clip({}, { fit: "blur" })], { speed: 2, reverse: true })));
+    expect(back).toContain("[0:v]setpts=PTS/2,fps=30,split=2[p0bgsrc][p0fgsrc];");
+    expect(back).toContain("[p0bg][p0fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p,reverse[v0]");
+    // A slow-motion blur piece is re-timed first too: after the blur graph's overlay `fps` would lose the
+    // last source frame.
+    const slow = graphOf(args(timeline([clip({}, { fit: "blur" })], { speed: 0.5, reverse: true })));
+    expect(slow).toContain("[0:v]setpts=PTS/0.5,fps=30,split=2[p0bgsrc][p0fgsrc];");
+    expect(slow).toContain("[p0bg][p0fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p,reverse[v0]");
+  });
+
+  test("a piece shorter than one output frame is left out", () => {
+    // Output 0-4 s is clip 1, 4-8 s clip 2; the window ends 10 ms into clip 2, which can't hold a frame.
+    expect(args(timeline([clip(), clip()], { window: { start: 0, end: 4.01 } }))).toEqual([
+      "-hide_banner",
+      "-ss", "0", "-t", "4", "-i", "/in/input0.mp4",
+      "-filter_complex",
+      `[0:v]${SCALE}[v0];` + `[0:a]${NORMALISE},atrim=duration=4,apad=whole_dur=4[a0];` + "[v0][a0]concat=n=1:v=1:a=1[vout][aout]",
+      "-map", "[vout]", "-map", "[aout]",
+      "-fps_mode", "passthrough",
+      "-c:v", "libx264", "-preset", "veryfast", "-b:v", "1500000", "-maxrate", "1800000", "-bufsize", "3000000",
+      "-c:a", "aac", "-b:a", "128000", "-ac", "2",
+      "-movflags", "+faststart", "-y", "/out.mp4",
+    ]);
+    // A window starting 10 ms before clip 2.
+    expect(args(timeline([clip(), clip()], { window: { start: 3.99, end: 8 } })).slice(1, 7)).toEqual([
+      "-ss", "0", "-t", "4", "-i", "/in/input1.mp4",
+    ]);
+    // At 0.25x a 1.5 ms sliver reads 0.4 ms of source, which `-t` would round to 0 (no limit at all).
+    const slow = args(timeline([clip(), clip()], { speed: 0.25, window: { start: 0, end: 16.0015 } }));
+    expect(slow.slice(1, 8)).toEqual(["-ss", "0", "-t", "4", "-i", "/in/input0.mp4", "-filter_complex"]);
+    expect(slow.filter((x, i) => slow[i - 1] === "-t")).toEqual(["4"]);
+    // One whole frame is kept.
+    expect(args(timeline([clip(), clip()], { window: { start: 0, end: 4 + 1 / 30 } })).slice(7, 13)).toEqual([
+      "-ss", "0", "-t", "0.033", "-i", "/in/input1.mp4",
+    ]);
+    // A window with nothing but a sliver has no video.
+    expect(() => args(timeline([clip(), clip()], { window: { start: 3.99, end: 4.01 } }))).toThrow(
+      "The timeline has no video in this window."
+    );
   });
 
   test("the codec arguments are the plain command's", () => {
@@ -443,6 +491,8 @@ describe("backupTimelineCheck", () => {
       ok: false,
       reason: "The backup engine can join up to 12 pieces. Use fewer clips or loops.",
     });
+    // A piece shorter than one output frame is left out, so it doesn't count: 12 pieces and 10 ms of a 13th.
+    expect(backupTimelineCheck(PLAN, timeline([one(2)], { loop: 13, window: { start: 0, end: 24.01 } }))).toEqual({ ok: true });
     // A part counts only the pieces in its window: 15 pieces of 2 s, a 10 s part holds 5.
     expect(backupTimelineCheck(PLAN, timeline([one(2), one(2), one(2)], { loop: 5, window: { start: 10, end: 20 } }))).toEqual({
       ok: true,
