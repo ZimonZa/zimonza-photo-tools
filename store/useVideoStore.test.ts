@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createJobQueue } from "@/lib/video/engines/job-queue";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { EngineUnsupportedError, ExportCanceledError, NoEngineError, TargetNotReachedError } from "@/lib/video/errors";
+import { ExportCanceledError, NoEngineError, OutputUnsupportedError, TargetNotReachedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, FallbackAnswer, SamplePreview } from "@/lib/video/export";
 import { describeExportError } from "@/lib/video/messages";
 import { GIF_OPTIONS, type GifOptions, type GifResult } from "@/lib/video/outputs/gif";
@@ -939,8 +939,8 @@ describe("export", () => {
       expect(store.getState().exportState.kind).toBe("idle");
     });
 
-    test("a GIF or MP3 that fails shows describeExportError's words", async () => {
-      const unsupported = new EngineUnsupportedError("This browser can't make GIFs. Try Chrome, Edge or Safari.");
+    test("a GIF or MP3 that fails shows describeExportError's words (a browser that can't make one, in its own)", async () => {
+      const unsupported = new OutputUnsupportedError("This browser can't make GIFs. Try Chrome, Edge or Safari.");
       const noEngine = new NoEngineError("The fast engine can't read this file type.", "The backup engine can't make files this big.");
       const { store } = await ready({
         exportGif: vi.fn().mockRejectedValueOnce(unsupported),
@@ -948,7 +948,7 @@ describe("export", () => {
       });
       store.getState().setOutput({ format: "gif" });
       await store.getState().startExport();
-      expect(store.getState().exportState).toEqual({ kind: "error", ...describeExportError(unsupported, null) });
+      expect(store.getState().exportState).toEqual({ kind: "error", message: "This browser can't make GIFs. Try Chrome, Edge or Safari." });
       store.getState().closeResult();
       store.getState().setOutput({ format: "mp3" });
       await store.getState().startExport();

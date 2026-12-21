@@ -18,6 +18,11 @@ const BLOCK_THUMBS_PHONE = 2;
 const BLOCK_THUMBS_DESKTOP = 3;
 /** Half the gap between blocks (`gap-1`), where the drop line sits. */
 const HALF_GAP_PX = 2;
+/**
+ * A Remove clip press this soon (ms) after the last one is the same press again (a double tap or a
+ * held Enter), not another removal: by then the next clip is active and would go too.
+ */
+export const REMOVE_REPEAT_MS = 500;
 
 /** Shown under the strip while there is more than one clip. */
 export const CLIPS_HINT = "Clips play in this order. Trim and crop are per clip; everything else applies to the whole video.";
@@ -177,6 +182,8 @@ export function ClipStrip({ onLeftOut }: { onLeftOut(files: number): void }) {
   const press = useRef<{ from: number; pointerId: number; x: number; dragging: boolean; el: HTMLElement } | null>(null);
   /** A drop (or a cancelled drag) is followed by a click on the dragged block; that click isn't a tap. */
   const skipClick = useRef(false);
+  /** When Remove clip was last pressed (`performance.now()`), counted or not. */
+  const lastRemovePress = useRef(-Infinity);
   const [drag, setDrag] = useState<{ from: number; gap: number } | null>(null);
   const dragging = drag !== null;
 
@@ -273,7 +280,14 @@ export function ClipStrip({ onLeftOut }: { onLeftOut(files: number): void }) {
     return last ? last.offsetLeft + last.offsetWidth + HALF_GAP_PX : null;
   }
 
-  const remove = () => removeClip(active);
+  // A press within REMOVE_REPEAT_MS of the last is ignored and starts the wait again, so a double tap or
+  // a held key removes one clip. The button stays enabled and focused for the next real press.
+  const remove = () => {
+    const now = performance.now();
+    const repeat = now - lastRemovePress.current < REMOVE_REPEAT_MS;
+    lastRemovePress.current = now;
+    if (!repeat) removeClip(active);
+  };
 
   return (
     <div className="flex items-center gap-2">

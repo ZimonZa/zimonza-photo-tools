@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { BASE_RECIPE, EDIT_LIMITS } from "@/lib/video/recipe";
 import { useVideoStore, type ClipState } from "@/store/useVideoStore";
-import { CLIPS_HINT } from "./clip-strip";
+import { CLIPS_HINT, REMOVE_REPEAT_MS } from "./clip-strip";
 import { Timeline } from "./timeline";
 import { VideoStudio } from "./video-studio";
 
@@ -151,6 +151,23 @@ describe("more clips", () => {
     expect(host.textContent).toContain("Clip 2 can't be used: That file isn't a video. Remove it to export.");
     await click(button("Remove clip"));
     expect(host.querySelector('ol[aria-label="Clips"]')).toBeNull();
+  });
+
+  test("two quick presses on Remove clip remove one clip; a later press removes the next", async () => {
+    await show([{}, {}, {}]);
+    const remove = button("Remove clip");
+    remove.focus();
+    // A double tap (or a held Enter): the next clip is active by the second press, and must survive it.
+    await click(remove);
+    await click(remove);
+    expect(fileOrder()).toEqual(["b.mp4", "c.mp4", "d.mp4"]);
+    // The button stays enabled and focused, so a keyboard user can go on.
+    expect(button("Remove clip").disabled).toBe(false);
+    expect(document.activeElement).toBe(button("Remove clip"));
+
+    await act(() => new Promise<void>((done) => setTimeout(done, REMOVE_REPEAT_MS + 50)));
+    await click(button("Remove clip"));
+    expect(fileOrder()).toEqual(["c.mp4", "d.mp4"]);
   });
 
   test("Add clip is disabled at the limit", async () => {

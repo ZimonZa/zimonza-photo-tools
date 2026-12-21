@@ -66,10 +66,22 @@ export class EngineUnsupportedError extends Error {
 }
 
 /**
+ * This browser can't make an output (a GIF, an MP3, a saved frame). Unlike an engine's own
+ * `EngineUnsupportedError`, the message is written for the user and is shown as it is.
+ */
+export class OutputUnsupportedError extends EngineUnsupportedError {
+  constructor(message: string) {
+    super(message);
+    this.name = "OutputUnsupportedError";
+  }
+}
+
+/**
  * Neither engine can make this export: the fast engine failed or can't (`fastReason`), and the backup
  * engine's own precheck refused at every size (`backupReason`), so there was nothing to ask. With
- * `mp4Instead` the fast engine could make it as MP4. The message holds both reasons for the lab;
- * `cause` is the fast engine's error, when it threw one.
+ * `mp4Instead` the fast engine could make it as MP4. The message holds both reasons in the engines'
+ * words and is never shown (`describeExportError` words them for the user); `cause` is the fast
+ * engine's error, when it threw one.
  */
 export class NoEngineError extends EngineUnsupportedError {
   readonly fastReason: string;

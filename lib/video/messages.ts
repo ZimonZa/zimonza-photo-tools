@@ -1,11 +1,11 @@
 /** User-facing text for export progress and errors. */
-import type { VideoInfo } from "@/lib/video/engines/types";
 import {
   ExportCanceledError,
   InvalidEditError,
   InvalidSizeError,
   InvalidTrimError,
   NoEngineError,
+  OutputUnsupportedError,
   ReverseTooLongError,
   TargetNotReachedError,
   TargetTooSmallError,
@@ -14,8 +14,6 @@ import { MAX_TARGET_ATTEMPTS } from "@/lib/video/bitrate";
 import { MAX_CUSTOM_SIDE, MIN_SIDE, checkCustomSide } from "@/lib/video/frame";
 import type { ExportStatus } from "@/lib/video/export";
 import { MB } from "@/lib/video/recipe";
-
-const mb = (bytes: number) => `${(bytes / MB).toFixed(2)} MB`;
 
 const SIZE_TOO_SMALL = `That output size is too small. Use at least ${MIN_SIDE} × ${MIN_SIDE} pixels.`;
 const SIZE_TOO_BIG = `That output size is too big. Use at most ${MAX_CUSTOM_SIDE} × ${MAX_CUSTOM_SIDE} pixels.`;
@@ -28,55 +26,30 @@ export function customSizeError(width: string, height: string): string | null {
   return null;
 }
 
-/** One-line summary of a probed file. */
-export function describeInfo(i: VideoInfo): string {
-  return `${i.videoCodec ?? "?"} + ${i.audioCodec ?? "no audio"} · ${i.width}×${i.height} · rotation ${i.rotation} · ${i.durationSec.toFixed(2)} s (starts at ${i.startSec.toFixed(2)} s) · fast engine can read: ${i.readableByMediabunny ? "yes" : "no"}`;
-}
-
-export function describeStatus(s: ExportStatus): string {
-  switch (s.phase) {
-    case "probing":
-      return "Reading the video…";
-    case "probed":
-      return `Found ${describeInfo(s.info)}`;
-    case "loading-engine":
-      return `Downloading backup engine… ${mb(s.loadedBytes)} of ${s.totalBytes ? mb(s.totalBytes) : "~32 MB"}`;
-    case "encoding":
-      return `Encoding with the ${s.engine === "webcodecs" ? "fast" : "backup"} engine — pass ${s.attempt}`;
-    case "smaller":
-      return `Lowered to ${s.width}×${s.height}: ${s.reason}`;
-    case "probe-fallback":
-      return `Reading with the backup engine: ${s.reason}`;
-    case "fallback":
-      return `Switching to the backup engine: ${s.reason}`;
-    case "part":
-      return `Part ${s.index} of ${s.count}`;
-  }
-}
-
 /** Size of the backup engine's one-time download, for when the server doesn't say. */
 const ENGINE_DOWNLOAD_MB = "~32";
 
-/**
- * Status copy for the editor (the lab keeps `describeStatus`'s detail): plain words, never an
- * engine's own error text.
- */
+/** Status copy for the editor: plain words, never an engine's own error text. */
 export function describeStudioStatus(s: ExportStatus): string {
   switch (s.phase) {
+    case "probing":
+      return "Reading the video…";
     case "probed":
       return "Checked the video";
     case "loading-engine": {
       const total = s.totalBytes ? (s.totalBytes / MB).toFixed(1) : ENGINE_DOWNLOAD_MB;
       return `Downloading the video engine… ${(s.loadedBytes / MB).toFixed(1)} of ${total} MB`;
     }
+    case "encoding":
+      return `Encoding with the ${s.engine === "webcodecs" ? "fast" : "backup"} engine — pass ${s.attempt}`;
     case "smaller":
       return `Lowered to ${s.width}×${s.height} so this device can encode it`;
     case "probe-fallback":
       return "Reading the video with the backup engine…";
     case "fallback":
       return "Switching to the backup engine…";
-    default:
-      return describeStatus(s);
+    case "part":
+      return `Part ${s.index} of ${s.count}`;
   }
 }
 
@@ -91,7 +64,7 @@ const FALLBACK_REASONS: [RegExp, (m: RegExpMatchArray) => string][] = [
 
 /**
  * Why the fast engine can't do it, for the slow-engine question's brackets ("Your browser can't do
- * this with the fast engine (…)"). Engine error text stays in the lab; it reads as a plain phrase.
+ * this with the fast engine (…)"). An engine's own error text is never shown; it reads as a plain phrase.
  */
 export function fallbackReasonText(reason: string): string {
   for (const [pattern, phrase] of FALLBACK_REASONS) {
@@ -146,12 +119,15 @@ export function describeExportError(e: unknown, targetBytes: number | null): { m
   if (e instanceof InvalidSizeError) return { message: SIZE_TOO_SMALL };
   // Its messages are written for the user (an edit out of range, an unreadable watermark), each with its fix.
   if (e instanceof InvalidEditError) return { message: e.message };
+  // A GIF, MP3 or frame this browser can't make: written for the user, with what to try. (An engine's
+  // own `EngineUnsupportedError` text isn't, so the base class stays with the generic words.)
+  if (e instanceof OutputUnsupportedError) return { message: e.message };
   // The limit, then both ways under it (the error's own text, shown before export, says only "trim").
   if (e instanceof ReverseTooLongError) {
     return { message: `Reverse works on up to ${e.maxSec} seconds of video.`, hint: "Trim the clip shorter, or turn Reverse off." };
   }
   // What the backup needs (written for the user, with its fix), then why the fast engine can't, in the
-  // question's plain phrases (an engine's own error text stays in the lab), and MP4 when that would work.
+  // question's plain phrases (an engine's own error text is never shown), and MP4 when that would work.
   if (e instanceof NoEngineError) {
     const mp4 = e.mp4Instead ? " Choose MP4 and the fast engine can." : "";
     return { message: e.backupReason, hint: `The fast engine can't make it either (${fallbackReasonText(e.fastReason)}).${mp4}` };

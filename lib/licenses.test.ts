@@ -33,7 +33,10 @@ describe("LICENSES", () => {
   it("names the version of the GPL engine the site serves, and links the licence texts", () => {
     const note = (name: string) => LICENSES.find((l) => l.name === name)?.note ?? "";
     const { version } = readJson("node_modules/@ffmpeg/core/package.json");
+    // Pinned exactly, so an install can't serve a version the note doesn't name.
+    expect(readJson("package.json").dependencies["@ffmpeg/core"]).toBe(version);
     expect(note("@ffmpeg/core")).toContain(`Version ${version}`);
+    expect(note("@ffmpeg/core")).toContain(`Source: https://github.com/ffmpegwasm/ffmpeg.wasm/tree/v${version} `);
     expect(note("@ffmpeg/core")).toContain("https://www.gnu.org/licenses/old-licenses/gpl-2.0.html");
     expect(note("libheif-js")).toContain("https://www.gnu.org/licenses/lgpl-3.0.html");
     expect(note("@mediabunny/aac-encoder")).toContain("https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html");

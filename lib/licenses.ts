@@ -50,7 +50,7 @@ export const LICENSES: LicenseEntry[] = [
     name: "@mediabunny/mp3-encoder",
     license: "MPL-2.0",
     url: "https://mediabunny.dev/guide/extensions/mp3-encoder",
-    note: "Makes the MP3 for Extract audio. It includes a WebAssembly build of the LAME MP3 Encoder (https://lame.sourceforge.io), which is licensed under the LGPL (GNU Library General Public License, version 2). Source: https://github.com/Vanilagy/mediabunny and https://lame.sourceforge.io. LGPL text: https://www.gnu.org/licenses/old-licenses/lgpl-2.0.html",
+    note: "Makes MP3 files (To MP3). It includes a WebAssembly build of the LAME MP3 Encoder (https://lame.sourceforge.io), which is licensed under the LGPL (GNU Library General Public License, version 2). Source: https://github.com/Vanilagy/mediabunny and https://lame.sourceforge.io. LGPL text: https://www.gnu.org/licenses/old-licenses/lgpl-2.0.html",
   },
   { name: "gifenc", license: "MIT", url: "https://github.com/mattdesl/gifenc" },
   { name: "@ffmpeg/ffmpeg", license: "MIT", url: "https://github.com/ffmpegwasm/ffmpeg.wasm" },
@@ -58,6 +58,6 @@ export const LICENSES: LicenseEntry[] = [
     name: "@ffmpeg/core",
     license: "GPL-2.0-or-later",
     url: "https://github.com/ffmpegwasm/ffmpeg.wasm",
-    note: "The backup video engine: a WebAssembly build of FFmpeg that bundles GPL components (x264 and others), so it is distributed under the GPL. It is downloaded only when a video needs it. Version 0.12.10. Source: https://github.com/ffmpegwasm/ffmpeg.wasm and https://github.com/FFmpeg/FFmpeg. Licence text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+    note: "The backup video engine: a WebAssembly build of FFmpeg that bundles GPL components (x264 and others), so it is distributed under the GPL. It is downloaded only when a video needs it. Version 0.12.10. Source: https://github.com/ffmpegwasm/ffmpeg.wasm/tree/v0.12.10 and https://github.com/FFmpeg/FFmpeg. Licence text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
   },
 ];

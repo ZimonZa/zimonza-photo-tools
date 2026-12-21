@@ -117,6 +117,7 @@ test.describe("video landing pages", () => {
   test("/video/merge/ has its h1, a dropzone, the FAQ and a canonical link to itself", async ({ page }) => {
     await page.goto("/video/merge/");
     await expect(page).toHaveTitle(/Merge/);
+    await expect(page.locator("h1")).toHaveCount(1);
     await expect(page.getByRole("heading", { level: 1 })).toContainText(/merge/i);
     await expect(page.getByText("Drop a video here")).toBeVisible();
     await expect(page.getByRole("heading", { name: /Frequently asked/ })).toBeVisible();
@@ -156,9 +157,12 @@ test.describe("video landing pages", () => {
     await expect(dialog.getByRole("button", { name: "WebM", exact: true })).toHaveAttribute("aria-pressed", "true");
   });
 
-  test("the editor is indexable, with real metadata and a canonical link", async ({ page }) => {
+  test("the editor is indexable, with an h1, real metadata and a canonical link", async ({ page }) => {
     await page.goto("/video/");
     await expect(page).toHaveTitle(/Free Online Video Editor/);
+    await expect(page.locator("h1")).toHaveCount(1);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Video Editor/);
+    await expect(page.getByText("Drop a video here")).toBeVisible();
     await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
     await expect(canonical(page)).toHaveAttribute("href", /\/video\/$/);
     await expect(page.locator('meta[name="description"]')).toHaveAttribute("content", /video/i);
@@ -203,10 +207,12 @@ test.describe("the open editor", () => {
     test.skip(!isMobile, "phones only");
     await page.goto("/video/");
     await expect(page.getByRole("banner")).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     await openClip(page);
 
     await expect(page.getByRole("banner")).toBeHidden();
     await expect(page.getByRole("contentinfo")).toBeHidden();
+    await expect(page.getByRole("heading", { level: 1 })).toBeHidden();
     expect(await editing(page)).toBe(true);
     // The top bar at the top, the preview and the tool bar on screen, the tool bar at the bottom.
     const height = page.viewportSize()!.height;
@@ -223,6 +229,7 @@ test.describe("the open editor", () => {
     await newVideo(page).tap();
     await expect(page.getByText("Drop a video here")).toBeVisible();
     await expect(page.getByRole("banner")).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     expect(await editing(page)).toBe(false);
   });
 

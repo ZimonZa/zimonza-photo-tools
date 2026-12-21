@@ -6,7 +6,7 @@
  */
 import { fadeGain } from "@/lib/video/compose-plan";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { EngineUnsupportedError } from "@/lib/video/errors";
+import { OutputUnsupportedError } from "@/lib/video/errors";
 import type { ExportStatus, FallbackAnswer, FallbackQuestion } from "@/lib/video/export";
 import { resolveFrame, type OutputFrame } from "@/lib/video/frame";
 import { displaySize } from "@/lib/video/geometry";
@@ -125,7 +125,7 @@ export interface GrabFrameOptions {
 
 /**
  * The photo of the output frame at `atOutputSec`: full output size, every picture edit, the text,
- * watermark and fade. Clamps the time into the output. Rejects with `EngineUnsupportedError` at once when
+ * watermark and fade. Clamps the time into the output. Rejects with `OutputUnsupportedError` at once when
  * this browser can't decode the window's picture, `ExportCanceledError` when `signal` aborts, and like
  * `exportVideo` for the edits.
  */
@@ -180,7 +180,7 @@ export async function renderFramePhoto(
   try {
     const track = await input.getPrimaryVideoTrack();
     if (!track || !(await track.canDecode())) {
-      throw new EngineUnsupportedError("This browser can't read the video's frames to save one.");
+      throw new OutputUnsupportedError("This browser can't read the video's frames to save one.");
     }
     const sink = new CanvasSink(track);
     const firstSec = await track.getFirstTimestamp();

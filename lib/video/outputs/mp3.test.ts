@@ -1,8 +1,8 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { EngineUnsupportedError, ExportCanceledError, InvalidEditError } from "@/lib/video/errors";
+import { ExportCanceledError, InvalidEditError, OutputUnsupportedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult } from "@/lib/video/export";
-import { exportMp3, MP3_BITRATES, type Mp3Deps } from "@/lib/video/outputs/mp3";
+import { encodeMp3Audio, exportMp3, MP3_BITRATES, type Mp3Deps } from "@/lib/video/outputs/mp3";
 import { BASE_RECIPE, MB, type EditRecipe } from "@/lib/video/recipe";
 
 const INFO: VideoInfo = {
@@ -145,7 +145,7 @@ describe("exportMp3", () => {
   test("a browser that can't decode the sound rejects at once, before any probe or export", async () => {
     const { deps, probed, calls, encoded, decodeAsked } = fakes({ decodes: false });
     const run = exportMp3(recipe(), { kbps: 128 }, deps);
-    await expect(run).rejects.toBeInstanceOf(EngineUnsupportedError);
+    await expect(run).rejects.toBeInstanceOf(OutputUnsupportedError);
     await expect(run).rejects.toThrow("This browser can't make MP3s. Try Chrome, Edge or Safari.");
     expect(decodeAsked).toEqual(["audio"]);
     expect(probed).toHaveLength(0);
@@ -171,5 +171,40 @@ describe("exportMp3", () => {
   test("rejects a bitrate it doesn't offer", async () => {
     const { deps } = fakes();
     await expect(exportMp3(recipe(), { kbps: 64 }, deps)).rejects.toBeInstanceOf(RangeError);
+  });
+});
+
+describe("encodeMp3Audio", () => {
+  afterEach(() => {
+    vi.doUnmock("mediabunny");
+    vi.restoreAllMocks();
+  });
+
+  test("sound Mediabunny can't convert gets plain words; its reason codes go to the console only", async () => {
+    const disposed: boolean[] = [];
+    vi.doMock("mediabunny", () => {
+      class Stub {
+        dispose() {
+          disposed.push(true);
+        }
+      }
+      return {
+        ALL_FORMATS: [],
+        BlobSource: Stub,
+        BufferTarget: Stub,
+        Input: Stub,
+        Mp3OutputFormat: Stub,
+        Output: Stub,
+        Quality: Stub,
+        canEncodeAudio: async () => true,
+        Conversion: { init: async () => ({ isValid: false, discardedTracks: [{ reason: "undecodable_source_codec" }] }) },
+      };
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const run = encodeMp3Audio(video, { kbps: 128, signal: new AbortController().signal, onProgress: () => {} });
+    await expect(run).rejects.toBeInstanceOf(OutputUnsupportedError);
+    await expect(run).rejects.toThrow(/^This browser can't make an MP3 of this sound\.$/);
+    expect(warn).toHaveBeenCalledWith(expect.any(String), "undecodable_source_codec");
+    expect(disposed).toEqual([true]);
   });
 });

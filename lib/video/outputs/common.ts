@@ -4,7 +4,7 @@
  */
 import { baseName } from "@/lib/utils";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { EngineUnsupportedError, ExportCanceledError } from "@/lib/video/errors";
+import { ExportCanceledError, OutputUnsupportedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, ExportStatus, ProbeOptions } from "@/lib/video/export";
 import { canDecodeIntermediate, type DecodeKind } from "@/lib/video/outputs/decode-support";
 import type { EditRecipe } from "@/lib/video/recipe";
@@ -30,11 +30,12 @@ export async function pipeline(deps?: Partial<PipelineDeps>): Promise<PipelineDe
 }
 
 /**
- * Rejects with `EngineUnsupportedError(message)` unless this browser can decode the intermediate MP4's
- * picture or sound. Outputs call it first, so they fail at once rather than after a whole export.
+ * Rejects with `OutputUnsupportedError(message)` (the user's words) unless this browser can decode the
+ * intermediate MP4's picture or sound. Outputs call it first, so they fail at once rather than after a
+ * whole export.
  */
 export async function requireDecoding(deps: Partial<PipelineDeps> | undefined, kind: DecodeKind, message: string): Promise<void> {
-  if (!(await (deps?.canDecode ?? canDecodeIntermediate)(kind))) throw new EngineUnsupportedError(message);
+  if (!(await (deps?.canDecode ?? canDecodeIntermediate)(kind))) throw new OutputUnsupportedError(message);
 }
 
 /** Probe options that report the backup reader's download and fallback the way an export does. */

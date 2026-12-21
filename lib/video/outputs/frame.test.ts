@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { EngineUnsupportedError, ExportCanceledError } from "@/lib/video/errors";
+import { ExportCanceledError, OutputUnsupportedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, ExportStatus, FallbackAnswer, ProbeOptions } from "@/lib/video/export";
 import { framePlan, grabFrame, type FrameDeps } from "@/lib/video/outputs/frame";
 import { planOutput } from "@/lib/video/plan-output";
@@ -269,7 +269,7 @@ describe("grabFrame", () => {
   test("a browser that can't decode the picture rejects at once, before any probe or export", async () => {
     const { deps, probed, exported, rendered, decodeAsked } = fakes({ decodes: false });
     const run = grabFrame(recipe(), 1, "jpeg", {}, deps);
-    await expect(run).rejects.toBeInstanceOf(EngineUnsupportedError);
+    await expect(run).rejects.toBeInstanceOf(OutputUnsupportedError);
     await expect(run).rejects.toThrow("This browser can't save frames as photos. Try Chrome, Edge or Safari.");
     expect(decodeAsked).toEqual(["video"]);
     expect(probed).toHaveLength(0);

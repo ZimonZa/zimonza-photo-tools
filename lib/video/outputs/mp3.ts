@@ -3,7 +3,7 @@
  * sound is then converted to MP3 by Mediabunny with the LAME encoder extension (`@mediabunny/mp3-encoder`,
  * MPL-2.0, LAME itself LGPL), both loaded only when an MP3 is made.
  */
-import { EngineUnsupportedError, ExportCanceledError, InvalidEditError } from "@/lib/video/errors";
+import { ExportCanceledError, InvalidEditError, OutputUnsupportedError } from "@/lib/video/errors";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import type { ExportStatus, FallbackAnswer, FallbackQuestion } from "@/lib/video/export";
 import { MIN_SIDE, resolveFrame, type OutputFrame } from "@/lib/video/frame";
@@ -58,7 +58,7 @@ function tinyFrame(recipe: EditRecipe, info: VideoInfo): OutputFrame {
 /**
  * Saves the edited video's sound as an MP3: every edit that changes the sound (trim, merge, speed,
  * reverse, loop, volume, fades). Rejects with `InvalidEditError` when the recipe is muted or no clip has
- * sound, `EngineUnsupportedError` at once when this browser can't decode the MP4's sound,
+ * sound, `OutputUnsupportedError` at once when this browser can't decode the MP4's sound,
  * `ExportCanceledError` when `signal` aborts, `RangeError` for a bitrate not in `MP3_BITRATES`, and
  * whatever `exportVideo` rejects with for the edits.
  */
@@ -141,8 +141,9 @@ export async function encodeMp3Audio(
       showWarnings: false,
     });
     if (!conversion.isValid) {
-      const why = conversion.discardedTracks.map((t) => t.reason).join(", ");
-      throw new EngineUnsupportedError(`This browser can't make an MP3 of this sound${why ? ` (${why})` : ""}.`);
+      // Mediabunny's reason codes help a bug report but mean nothing to the user.
+      console.warn("Mediabunny can't convert this sound to MP3:", conversion.discardedTracks.map((t) => t.reason).join(", "));
+      throw new OutputUnsupportedError("This browser can't make an MP3 of this sound.");
     }
     conversion.onProgress = (p) => onProgress(p);
     const cancel = () => void conversion.cancel();

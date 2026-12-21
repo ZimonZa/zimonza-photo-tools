@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { EngineUnsupportedError, ExportCanceledError } from "@/lib/video/errors";
+import { ExportCanceledError, OutputUnsupportedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, ExportStatus, FallbackQuestion } from "@/lib/video/export";
 import { resolveFrame, type OutputFrame } from "@/lib/video/frame";
 import { estimateGifBytes, exportGif, GIF_OPTIONS, gifFrame, type GifDeps } from "@/lib/video/outputs/gif";
@@ -187,7 +187,7 @@ describe("exportGif", () => {
   test("a browser that can't decode the picture rejects at once, before any probe or export", async () => {
     const { deps, calls, encoded, decodeAsked, probes } = fakes({ decodes: false });
     const run = exportGif(recipe(), { fps: 10, width: 480 }, deps);
-    await expect(run).rejects.toBeInstanceOf(EngineUnsupportedError);
+    await expect(run).rejects.toBeInstanceOf(OutputUnsupportedError);
     await expect(run).rejects.toThrow("This browser can't make GIFs. Try Chrome, Edge or Safari.");
     expect(decodeAsked).toEqual(["video"]);
     expect(probes()).toBe(0);

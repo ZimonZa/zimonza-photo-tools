@@ -1,10 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
+  EngineUnsupportedError,
   ExportCanceledError,
   InvalidEditError,
   InvalidSizeError,
   InvalidTrimError,
   NoEngineError,
+  OutputUnsupportedError,
   ReverseTooLongError,
   TargetNotReachedError,
   TargetTooSmallError,
@@ -15,7 +17,6 @@ import type { TimelineJob, VideoInfo } from "@/lib/video/engines/types";
 import {
   customSizeError,
   describeExportError,
-  describeStatus,
   describeStudioStatus,
   exportProgress,
   fallbackReasonText,
@@ -121,6 +122,21 @@ describe("describeExportError", () => {
     }
   });
 
+  test("an output this browser can't make (GIF, MP3, Save frame) says so in its own words", () => {
+    for (const text of [
+      "This browser can't make GIFs. Try Chrome, Edge or Safari.",
+      "This browser can't make MP3s. Try Chrome, Edge or Safari.",
+      "This browser can't make an MP3 of this sound.",
+      "This browser can't save frames as photos. Try Chrome, Edge or Safari.",
+    ]) {
+      expect(describeExportError(new OutputUnsupportedError(text), null)).toEqual({ message: text });
+    }
+    // An engine's own refusal isn't written for the user, so it never reads as one.
+    expect(describeExportError(new EngineUnsupportedError("No video track found."), null)).toEqual({
+      message: "Something went wrong: No video track found.",
+    });
+  });
+
   test("when neither engine can, it says what the backup needs and why the fast engine can't", () => {
     const PIECES = "The backup engine can join up to 12 pieces. Use fewer clips or loops.";
     const REVERSE = "This reverse is too long for the backup engine at this size.";
@@ -128,7 +144,7 @@ describe("describeExportError", () => {
       message: PIECES,
       hint: "The fast engine can't make it either (it can't read clip 2).",
     });
-    // An engine's own error text stays in the lab.
+    // An engine's own error text is never shown.
     expect(describeExportError(new NoEngineError("VideoEncoder: codec reclaimed", PIECES), null)).toEqual({
       message: PIECES,
       hint: "The fast engine can't make it either (it ran into a problem with this video).",
@@ -149,22 +165,6 @@ describe("describeExportError", () => {
   });
 });
 
-describe("describeStatus", () => {
-  test("keeps the lab's texts", () => {
-    expect(describeStatus({ phase: "smaller", width: 1920, height: 1080, reason: "too big" })).toBe(
-      "Lowered to 1920×1080: too big"
-    );
-    expect(describeStatus({ phase: "fallback", reason: "no codec", estimatedSec: 300 })).toBe(
-      "Switching to the backup engine: no codec"
-    );
-    expect(describeStatus({ phase: "probing" })).toBe("Reading the video…");
-  });
-  test("names the part being made", () => {
-    expect(describeStatus({ phase: "part", index: 2, count: 3 })).toBe("Part 2 of 3");
-    expect(describeStudioStatus({ phase: "part", index: 2, count: 3 })).toBe("Part 2 of 3");
-  });
-});
-
 describe("describeStudioStatus", () => {
   test("plain words for the editor: no codec list, no engine error text", () => {
     expect(describeStudioStatus({ phase: "probed", info: INFO })).toBe("Checked the video");
@@ -178,9 +178,17 @@ describe("describeStudioStatus", () => {
       describeStudioStatus({ phase: "smaller", width: 1280, height: 720, reason: "This browser can't encode H.264 at 3840×2160." })
     ).toBe("Lowered to 1280×720 so this device can encode it");
   });
-  test("keeps the plain lines it shares with the lab", () => {
+  test("says what is running: reading, the engine download, encoding, the part being made", () => {
     expect(describeStudioStatus({ phase: "probing" })).toBe("Reading the video…");
+    expect(describeStudioStatus({ phase: "loading-engine", engine: "ffmpeg", loadedBytes: 4 * MB, totalBytes: 32 * MB })).toBe(
+      "Downloading the video engine… 4.0 of 32.0 MB"
+    );
+    expect(describeStudioStatus({ phase: "loading-engine", engine: "ffmpeg", loadedBytes: 4 * MB, totalBytes: null })).toBe(
+      "Downloading the video engine… 4.0 of ~32 MB"
+    );
     expect(describeStudioStatus({ phase: "encoding", engine: "webcodecs", attempt: 2 })).toBe("Encoding with the fast engine — pass 2");
+    expect(describeStudioStatus({ phase: "encoding", engine: "ffmpeg", attempt: 1 })).toBe("Encoding with the backup engine — pass 1");
+    expect(describeStudioStatus({ phase: "part", index: 2, count: 3 })).toBe("Part 2 of 3");
   });
 });
 

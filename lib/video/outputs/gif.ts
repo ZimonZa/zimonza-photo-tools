@@ -3,7 +3,7 @@
  * then decoded at the GIF's frame rate and written with a per-frame palette, looping forever.
  * Mediabunny and the GIF encoder (gifenc, MIT) load only when a GIF is made.
  */
-import { EngineUnsupportedError } from "@/lib/video/errors";
+import { OutputUnsupportedError } from "@/lib/video/errors";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import type { ExportStatus, FallbackAnswer, FallbackQuestion } from "@/lib/video/export";
 import { floorEven, MIN_SIDE, resolveFrame, type OutputFrame } from "@/lib/video/frame";
@@ -112,7 +112,7 @@ export interface GifDeps extends PipelineDeps {
 
 /**
  * Makes a GIF of the edited video: every edit, picture only, looping forever. Rejects with
- * `EngineUnsupportedError` at once when this browser can't decode the MP4's picture,
+ * `OutputUnsupportedError` at once when this browser can't decode the MP4's picture,
  * `ExportCanceledError` when `signal` aborts, `RangeError` for a frame rate or width it can't make, and
  * whatever `exportVideo` rejects with for the edits.
  */
@@ -165,7 +165,7 @@ export async function encodeGifFrames(
   try {
     const track = await input.getPrimaryVideoTrack();
     if (!track || !(await track.canDecode())) {
-      throw new EngineUnsupportedError("This browser can't read the video's frames to make a GIF.");
+      throw new OutputUnsupportedError("This browser can't read the video's frames to make a GIF.");
     }
     const { displayWidth: width, displayHeight: height } = track;
     const first = await track.getFirstTimestamp();
