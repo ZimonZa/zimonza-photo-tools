@@ -583,7 +583,8 @@ describe("ExportView", () => {
     const bar = () => document.querySelector('[role="progressbar"]') as HTMLElement;
     const withSize = (size: ReturnType<typeof useVideoStore.getState>["recipe"]["size"]) =>
       useVideoStore.setState((s) => ({ recipe: { ...s.recipe, size } }));
-    afterEach(() => withSize({ kind: "quality", level: "balanced" }));
+    // Runs before the outer afterEach unmounts the view, so the update goes through act().
+    afterEach(async () => act(async () => withSize({ kind: "quality", level: "balanced" })));
 
     test("a finished pass of a target-size export never shows 100%; the next pass says why it runs", async () => {
       showExport({ ...running(null), progress: 1, attempt: 1 } as ExportState);
@@ -620,7 +621,7 @@ describe("ExportView", () => {
       expect(host.textContent).not.toContain("left");
 
       // A target size may run more passes, so the guess is for this one.
-      withSize({ kind: "target", bytes: 2_000_000 });
+      await act(async () => withSize({ kind: "target", bytes: 2_000_000 }));
       await act(async () =>
         useVideoStore.setState({
           exportState: { ...running(null), progress: 0.1, attempt: 2, passStartedAt: Date.now() - 10_000 } as ExportState,

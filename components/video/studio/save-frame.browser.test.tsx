@@ -2,7 +2,7 @@ import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { BASE_RECIPE } from "@/lib/video/recipe";
-import { useVideoStore, type ExportState, type FrameState } from "@/store/useVideoStore";
+import { useVideoStore, type ClipState, type ExportState, type FrameState } from "@/store/useVideoStore";
 import { SaveFrameButton, SaveFrameDialog } from "./save-frame";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,15 +44,17 @@ const doneJob: FrameState["job"] = {
 };
 
 /** A ready clip, Save frame as given, and fake frame actions (the real ones would load the engines). */
-function setup(frame: FrameState | null, exportState: ExportState = { kind: "idle" }) {
+function setup(frame: FrameState | null, exportState: ExportState = { kind: "idle" }, clips: ClipState[] = []) {
   const actions = { openFrame: vi.fn(), setFrameFormat: vi.fn(), closeFrame: vi.fn(), answerFallback: vi.fn() };
   const file = new File([new Uint8Array(10)], "clip.mp4", { type: "video/mp4" });
   useVideoStore.setState({
     load: { kind: "ready", file, info: INFO, previewUrl: null, proxy: false },
-    recipe: { ...BASE_RECIPE },
     quality: { enabled: false, mode: "original", status: "idle", url: null, estimatedBytes: null },
     exportState,
     frame,
+    clips,
+    activeClip: 0,
+    recipe: { ...BASE_RECIPE, moreClips: clips.map((c) => ({ file: c.file, trim: null, crop: null })) },
     ...actions,
   });
   return actions;
@@ -82,6 +84,21 @@ describe("SaveFrameButton", () => {
     expect(b.querySelector("svg")).not.toBeNull();
     await act(async () => b.click());
     expect(openFrame).toHaveBeenCalledTimes(1);
+  });
+
+  test("it waits while a clip of a merge is still being read", async () => {
+    const reading: ClipState = {
+      id: 2,
+      file: new File([new Uint8Array(10)], "b.mp4", { type: "video/mp4" }),
+      info: null,
+      status: "probing",
+      proxyUrl: null,
+      proxy: false,
+      error: null,
+    };
+    setup(null, { kind: "idle" }, [reading]);
+    await render(createElement(SaveFrameButton));
+    expect(button("Save frame")!.disabled).toBe(true);
   });
 
   test("it waits while an export runs", async () => {

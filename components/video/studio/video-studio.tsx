@@ -153,9 +153,10 @@ function EditorShell() {
     return () => ro.disconnect();
   }, []);
 
-  // Covered, the preview makes no quality samples (the player pauses itself).
+  // Covered, the preview makes no quality samples (the player pauses itself). Without the editor
+  // (New video, or Edit in photo tools leaving for /resize/) none run either; the next editor resumes them.
   useEffect(() => setPreviewSuspended(covered), [covered, setPreviewSuspended]);
-  useEffect(() => () => setPreviewSuspended(false), [setPreviewSuspended]);
+  useEffect(() => () => setPreviewSuspended(true), [setPreviewSuspended]);
   if (load.kind !== "ready") return null;
   const toolLabel = TOOLS.find((t) => t.id === tool)?.label ?? "";
   const phoneSheet = !desktop && sheetOpen;

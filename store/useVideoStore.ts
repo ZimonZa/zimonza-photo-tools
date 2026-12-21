@@ -288,8 +288,9 @@ export interface VideoState {
   setQualityEnabled(on: boolean): void;
   setPreviewMode(m: "original" | "compressed"): void;
   /**
-   * The export view covers the preview (true) or uncovers it (false). While covered no quality
-   * sample is made; one in progress stops, and uncovering schedules a fresh one.
+   * The export view or Save frame covers the preview, or the editor is gone (true), or the preview
+   * shows again (false). While covered no quality sample is made; one in progress stops, and
+   * uncovering schedules a fresh one.
    */
   setPreviewSuspended(on: boolean): void;
   /** Export the current recipe as `output` says. A muted recipe can't make an MP3, so that does nothing. */
@@ -305,8 +306,8 @@ export interface VideoState {
   /** Zip every part of the result and save the ZIP as `<name>-zimonza.zip`. */
   downloadZip(): Promise<void>;
   /**
-   * Open Save frame on the frame under the playhead (its time in the output) and grab it as a JPEG.
-   * Does nothing before a clip is ready or while an export runs.
+   * Open Save frame on the frame under the playhead (the active clip's frame, at its time in the
+   * merged output) and grab it as a JPEG. Does nothing until every clip is read, or while an export runs.
    */
   openFrame(): void;
   /** Grab the same frame again in `format`; the last photo's URL is revoked. */
@@ -501,7 +502,9 @@ function createJob(now: () => number, patch: (p: Partial<RunningState>) => void)
             if (!live()) return;
             const statusText = describeStudioStatus(status);
             downloading = status.phase === "loading-engine";
-            if (status.phase === "part") return patch({ statusText, part: { index: status.index, count: status.count } });
+            // A new part starts its passes again: no pass yet, 0%, and its own clock.
+            if (status.phase === "part")
+              return patch({ statusText, part: { index: status.index, count: status.count }, progress: 0, attempt: 0, passStartedAt: now() });
             if (status.phase !== "encoding") return patch({ statusText });
             passText = statusText;
             patch({ statusText, attempt: status.attempt, progress: 0, passStartedAt: now() });
@@ -614,17 +617,26 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
     };
 
     /**
+     * Where the active clip's frame at `clipTime` (its own seconds) plays in the result: the clip's
+     * place in a merge, then its trim, the speed and reverse. Null until the active clip is read.
+     */
+    const outputTimeAt = (recipe: EditRecipe, clipTime: number): number | null => {
+      const { activeClip } = get();
+      const clips = orderedClips(get());
+      const active = clips[activeClip];
+      if (!active?.info) return null;
+      const timeline = clips.map((c) => ({ trim: c.trim, durationSec: c.info?.durationSec ?? 0 }));
+      const { offsetSec } = clipPlacement(timeline, recipe, activeClip);
+      return offsetSec + clipToOutputTime({ ...recipe, trim: active.trim }, active.info.durationSec, clipTime);
+    };
+
+    /**
      * Where the sample starts: a timeline recipe's sample is placed in output time (where the
      * playhead's frame, in the active clip, plays in the result), a plain recipe's in clip time.
      */
     const sampleTime = (recipe: EditRecipe): number => {
-      const { playhead, activeClip } = get();
-      const clips = orderedClips(get());
-      const active = clips[activeClip];
-      if (!active?.info || !isTimelineRecipe(recipe)) return playhead;
-      const timeline = clips.map((c) => ({ trim: c.trim, durationSec: c.info?.durationSec ?? 0 }));
-      const { offsetSec } = clipPlacement(timeline, recipe, activeClip);
-      return offsetSec + clipToOutputTime({ ...recipe, trim: active.trim }, active.info.durationSec, playhead);
+      const { playhead } = get();
+      return isTimelineRecipe(recipe) ? (outputTimeAt(recipe, playhead) ?? playhead) : playhead;
     };
 
     const runSample = async () => {
@@ -1126,9 +1138,11 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       },
 
       openFrame() {
-        const { load, recipe, currentTime, frame } = get();
-        if (load.kind !== "ready" || busy() || frame) return;
-        set({ frame: { atSec: clipToOutputTime(recipe, load.info.durationSec, currentTime), format: "jpeg", job: startingState(deps.now()) } });
+        // Every clip must be read: the frame is the merged video's, at the active clip's playhead.
+        const recipe = fullRecipe();
+        const atSec = recipe && outputTimeAt(recipe, get().currentTime);
+        if (!recipe || atSec === null || busy() || get().frame) return;
+        set({ frame: { atSec, format: "jpeg", job: startingState(deps.now()) } });
         void grabFrame();
       },
 

@@ -6,7 +6,7 @@ import { Button, Segmented } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import type { FrameFormat } from "@/lib/video/outputs/frame";
 import { formatTime } from "@/lib/video/timeline";
-import { useVideoStore } from "@/store/useVideoStore";
+import { planInputsOf, useVideoStore } from "@/store/useVideoStore";
 import { PRIMARY_LINK, sizeText } from "./export-result";
 import { FallbackDialog } from "./fallback-dialog";
 import { useDialogKeys } from "./use-dialog-keys";
@@ -18,16 +18,17 @@ const FORMATS: { value: FrameFormat; label: string }[] = [
 
 /**
  * "Save frame" (lucide `ImageDown`): opens the Save frame dialog on the frame under the playhead.
- * Waits while an export runs. `className` places it; `labelClassName` can hide its words visually.
+ * Waits while an export runs or a clip is still being read. `className` places it; `labelClassName`
+ * can hide its words visually.
  */
 export function SaveFrameButton({ className, labelClassName }: { className?: string; labelClassName?: string }) {
   const openFrame = useVideoStore((s) => s.openFrame);
-  const exporting = useVideoStore((s) => s.exportState.kind === "running");
+  const waiting = useVideoStore((s) => s.exportState.kind === "running" || planInputsOf(s)?.ready !== true);
   return (
     <button
       type="button"
       onClick={openFrame}
-      disabled={exporting}
+      disabled={waiting}
       title="Save frame"
       className={cn(
         "inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border px-3 text-sm hover:bg-muted disabled:opacity-50 lg:min-h-9",

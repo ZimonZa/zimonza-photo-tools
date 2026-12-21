@@ -9,6 +9,7 @@ import {
   openExport,
   openTool,
   presetPicker,
+  recordClip,
   tapOrClick,
 } from "./fixtures";
 
@@ -148,9 +149,25 @@ test.describe("page intents", () => {
     await expect(page.getByRole("dialog", { name: "Save frame" })).toBeVisible();
   });
 
-  test("/video/merge/: the strip says how to add clips", async ({ page }) => {
+  test("/video/merge/: + Add clip has focus and the strip says how to join clips, until a second clip is in", async ({ page }, info) => {
+    // The short desktop window the shell keeps the timeline in view at; phones keep 390×844.
+    if (!isPhone(info)) await page.setViewportSize({ width: 1280, height: 610 });
     await page.goto("/video/merge/");
     await openClip(page, { seconds: 2 });
-    await expect(page.getByText("Add more clips with + to join them")).toBeVisible();
+    const timeline = page.getByRole("region", { name: "Timeline" });
+    const hint = timeline.getByText("Add more clips with + to join them");
+    await expect(hint).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add clip" })).toBeFocused();
+
+    // The hint fits inside the timeline row, and the row is on screen.
+    const row = (await timeline.boundingBox())!;
+    const line = (await hint.boundingBox())!;
+    expect(line.y).toBeGreaterThanOrEqual(row.y);
+    expect(line.y + line.height).toBeLessThanOrEqual(row.y + row.height);
+    expect(row.y + row.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+
+    await recordClip(page, { seconds: 2 });
+    await expect(page.getByRole("list", { name: "Clips" }).getByRole("button")).toHaveCount(2);
+    await expect(hint).toHaveCount(0);
   });
 });

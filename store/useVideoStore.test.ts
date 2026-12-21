@@ -754,7 +754,7 @@ describe("export", () => {
     test("a part status names the part while it runs; each part's pass starts from 0", async () => {
       const run = deferred<ExportResult>();
       let opts!: ExportOptions;
-      const { store } = await ready({
+      const { store, deps } = await ready({
         exportVideo: (_r, o) => {
           opts = o;
           return run.promise;
@@ -770,8 +770,10 @@ describe("export", () => {
       opts.onStatus?.({ phase: "part", index: 1, count: 3 });
       opts.onStatus?.({ phase: "encoding", engine: "webcodecs", attempt: 1 });
       opts.onProgress?.(0.9);
+      vi.mocked(deps.now).mockReturnValue(5000);
       opts.onStatus?.({ phase: "part", index: 2, count: 3 });
-      expect(running()).toMatchObject({ part: { index: 2, count: 3 }, statusText: "Part 2 of 3" });
+      // Part 1's 90% and pass don't linger while part 2 gets ready.
+      expect(running()).toMatchObject({ part: { index: 2, count: 3 }, statusText: "Part 2 of 3", progress: 0, attempt: 0, passStartedAt: 5000 });
       opts.onStatus?.({ phase: "encoding", engine: "webcodecs", attempt: 1 });
       expect(running()).toMatchObject({ part: { index: 2, count: 3 }, attempt: 1, progress: 0 });
       run.resolve(split(3));
@@ -936,14 +938,13 @@ describe("export", () => {
       expect(store.getState().exportState.kind).toBe("idle");
     });
 
-    test("a GIF or MP3 that fails shows describeExportError's words; a video's target size plays no part", async () => {
+    test("a GIF or MP3 that fails shows describeExportError's words", async () => {
       const unsupported = new EngineUnsupportedError("This browser can't make GIFs. Try Chrome, Edge or Safari.");
       const noEngine = new NoEngineError("The fast engine can't read this file type.", "The backup engine can't make files this big.");
       const { store } = await ready({
         exportGif: vi.fn().mockRejectedValueOnce(unsupported),
         exportMp3: vi.fn().mockRejectedValueOnce(noEngine),
       });
-      store.getState().choosePreset("form");
       store.getState().setOutput({ format: "gif" });
       await store.getState().startExport();
       expect(store.getState().exportState).toEqual({ kind: "error", ...describeExportError(unsupported, null) });
@@ -951,6 +952,16 @@ describe("export", () => {
       store.getState().setOutput({ format: "mp3" });
       await store.getState().startExport();
       expect(store.getState().exportState).toEqual({ kind: "error", ...describeExportError(noEngine, null) });
+    });
+
+    test("a GIF's failure never names the video's target size (it isn't made to one)", async () => {
+      const { store } = await ready({ exportGif: vi.fn().mockRejectedValueOnce(new TargetNotReachedError()) });
+      store.getState().updateRecipe({ size: { kind: "target", bytes: 2 * MB } });
+      store.getState().setOutput({ format: "gif" });
+      await store.getState().startExport();
+      const failed = store.getState().exportState;
+      expect(failed).toMatchObject({ kind: "error", message: "Couldn't get the video under the target." });
+      expect(JSON.stringify(failed)).not.toContain("2 MB");
     });
   });
 });
@@ -1761,5 +1772,41 @@ describe("clips", () => {
       expect(store.getState().clips, close).toEqual([]);
       expect(vi.mocked(deps.objectUrl).mock.calls.length, close).toBe(close === "reset" ? 2 : 3);
     }
+  });
+
+  test("Save frame on clip 2 asks for the frame inside clip 2's span of the merged video", async () => {
+    const { store, deps } = await merged(["b.mp4"]);
+    // Clip 1 plays 10..30 (20 s), so clip 2 (trim 5..25) fills 20..40 of the output.
+    store.getState().setTrim({ start: 10, end: 30 });
+    store.getState().selectClip(1);
+    store.getState().setTrim({ start: 5, end: 25 });
+    store.getState().seek(15);
+    store.getState().openFrame();
+    expect(store.getState().frame?.atSec).toBe(30);
+    expect(deps.grabFrame).toHaveBeenCalledWith(
+      expect.objectContaining({ file: expect.objectContaining({ name: "a.mp4" }), moreClips: [expect.objectContaining({ file: expect.objectContaining({ name: "b.mp4" }) })] }),
+      30,
+      "jpeg",
+      expect.anything()
+    );
+
+    // At 2× speed the same frame plays at half the time; clip 1 still comes first.
+    store.getState().closeFrame();
+    store.getState().updateRecipe({ speed: 2 });
+    store.getState().openFrame();
+    expect(store.getState().frame?.atSec).toBe(15);
+  });
+
+  test("Save frame waits until every clip has been read", async () => {
+    const probing = deferred<VideoInfo>();
+    const { store, deps } = await merged([], {});
+    vi.mocked(deps.probe).mockImplementationOnce(() => probing.promise);
+    const adding = store.getState().addClips([file("b.mp4")]);
+    store.getState().openFrame();
+    expect(store.getState().frame).toBeNull();
+    probing.resolve(INFOS["b.mp4"]);
+    await adding;
+    store.getState().openFrame();
+    expect(store.getState().frame).not.toBeNull();
   });
 });
