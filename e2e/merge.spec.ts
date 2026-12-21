@@ -1,5 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { endHandle, estimateSec, gotoStudio, isPhone, openClip, previewCanvas, recordClip, tapOrClick } from "./fixtures";
+import { endHandle, estimateSec, gotoStudio, isPhone, openClip, openTool, previewCanvas, recordClip, tapOrClick } from "./fixtures";
 
 const strip = (page: Page) => page.getByRole("list", { name: "Clips" });
 const blocks = (page: Page) => strip(page).getByRole("button");
@@ -137,4 +137,55 @@ test("desktop: dragging a block reorders the clips, and a short window keeps the
   await expect.poll(() => blockLengths(page)).toEqual([b, a]);
   // The dragged clip is the selected one.
   await expect(blocks(page).nth(1)).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a landing page: moving or removing clip 1 keeps the open tool (and phones keep the strip)", async ({ page }, info) => {
+  // Compress opens on Size; the person switches to Trim to work on the clips.
+  await page.goto("/video/compress/");
+  await expect(page.getByText("Drop a video here")).toBeVisible();
+  await openClip(page, { seconds: 3 });
+  await openTool(page, info, "Trim");
+  const trimOpen = isPhone(info)
+    ? page.getByRole("dialog", { name: "Trim" })
+    : page.getByLabel("Tool settings").getByRole("heading", { name: "Trim" });
+  await addRecordedClip(page, 2, 2);
+  const [a, b] = await blockLengths(page);
+
+  await tapOrClick(blocks(page).nth(1), info);
+  await tapOrClick(page.getByRole("button", { name: "Move left" }), info);
+  await expect.poll(() => blockLengths(page)).toEqual([b, a]);
+  await expect(trimOpen).toBeVisible();
+  await expect(strip(page)).toBeVisible();
+
+  // Clip 1 (now the moved one) is selected: removing it leaves one clip, still on Trim.
+  await tapOrClick(page.getByRole("button", { name: "Remove clip" }), info);
+  await expect(strip(page)).toHaveCount(0);
+  await expect(trimOpen).toBeVisible();
+  await expect(endHandle(page)).toBeVisible();
+});
+
+test.describe("a touch screen at desktop width (touch laptop, tablet in landscape)", () => {
+  test.use({ hasTouch: true, viewport: { width: 1280, height: 610 } });
+
+  test("the strip's targets stay 44 px, and the timeline row keeps its 104 px", async ({ page }, info) => {
+    test.skip(isPhone(info), "Phones have their own layout.");
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    await openTwoClips(page);
+    for (const target of [
+      page.getByRole("button", { name: "Move left" }),
+      page.getByRole("button", { name: "Move right" }),
+      page.getByRole("button", { name: "Remove clip" }),
+      addClip(page),
+      blocks(page).first(),
+    ]) {
+      const box = (await target.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.width).toBeGreaterThanOrEqual(44);
+    }
+    const timeline = (await page.getByLabel("Timeline").boundingBox())!;
+    expect(timeline.height).toBeCloseTo(104, 0);
+    expect(timeline.y + timeline.height).toBeLessThanOrEqual(610.5);
+    await expect(endHandle(page)).toBeInViewport({ ratio: 1 });
+    await expect(strip(page)).toBeInViewport({ ratio: 1 });
+  });
 });

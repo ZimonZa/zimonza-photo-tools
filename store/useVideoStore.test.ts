@@ -1121,6 +1121,23 @@ describe("clips", () => {
     expect(store.getState().activeClip).toBe(2);
   });
 
+  test("openCount counts opened files only: moving or removing clip 1 (a new load.file) and other edits leave it", async () => {
+    const { store } = await merged(["b.mp4", "c.mp4"]);
+    expect(store.getState().openCount).toBe(1);
+    store.getState().setTool("crop");
+    store.getState().moveClip(1, 0);
+    store.getState().moveClip(0, 2);
+    store.getState().removeClip(0);
+    expect(store.getState().load).toMatchObject({ file: { name: "c.mp4" } });
+    // The tool stays as the person left it, and nothing marks a new file.
+    expect(store.getState().tool).toBe("crop");
+    expect(store.getState().openCount).toBe(1);
+    store.getState().reset();
+    expect(store.getState().openCount).toBe(1);
+    await store.getState().openFile(file("d.mp4"));
+    expect(store.getState().openCount).toBe(2);
+  });
+
   test("a clip still being read (or unreadable) never becomes clip 1", async () => {
     const gate = deferred<VideoInfo>();
     const probe = vi.fn((f: File) => (f.name === "c.mp4" ? gate.promise : Promise.resolve(INFOS[f.name] ?? INFO)));

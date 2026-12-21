@@ -150,7 +150,11 @@ function TrimTrack({ clip, info, compact }: { clip: OrderedClip; info: VideoInfo
           if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
         }}
         onPointerCancel={() => (scrubbing.current = false)}
-        className={cn("relative h-12 cursor-pointer touch-none select-none", compact ? "lg:h-10" : "lg:h-14")}
+        className={cn(
+          "relative h-12 cursor-pointer touch-none select-none",
+          // Touch screens at lg: the compact track is 36 px (see the strip's 44 px targets in `Timeline`).
+          compact ? "lg:h-10 [@media(min-width:1024px)_and_(pointer:coarse)]:h-9" : "lg:h-14"
+        )}
       >
         <div className="absolute inset-0 flex overflow-hidden rounded-md bg-muted" aria-hidden>
           {strip.kind === "ready" ? (
@@ -240,13 +244,14 @@ export function Timeline() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-1">
+    // Touch screens at lg: 44 px strip targets, so the gaps and the track give up 6 px to keep the 104 px row.
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-1 [@media(min-width:1024px)_and_(pointer:coarse)]:gap-0.5">
       <ClipStrip onLeftOut={setLeftOut} />
       <p className="text-[11px] leading-[14px] text-muted-foreground lg:truncate lg:text-xs lg:leading-4">{notice || CLIPS_HINT}</p>
       {info ? (
         <TrimTrack key={activeClip.id} clip={activeClip} info={info} compact />
       ) : (
-        <ClipNotice clip={activeClip} index={active} className="h-12 text-xs lg:h-10" />
+        <ClipNotice clip={activeClip} index={active} className="h-12 text-xs lg:h-10 [@media(min-width:1024px)_and_(pointer:coarse)]:h-9" />
       )}
     </div>
   );

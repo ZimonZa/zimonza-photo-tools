@@ -153,6 +153,11 @@ export interface VideoState {
   entry: VideoEntry;
   /** Clips 2..n of a merge in play order, in step with `recipe.moreClips`. Clip 1 is `load`. */
   clips: ClipState[];
+  /**
+   * Files opened with `openFile` so far. Per-file UI (a landing page's first tool) keys on it:
+   * moving or removing clip 1 changes `load.file` but is not a new file.
+   */
+  openCount: number;
   /** Clip 1's id (the others carry theirs). */
   firstClipId: number;
   /** The clip the Trim and Crop tools edit and the preview shows: its index in play order, 0 = clip 1. */
@@ -568,6 +573,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       load: { kind: "empty" },
       ...clipDefaults(),
       firstClipId: 0,
+      openCount: 0,
       seekRequest: { time: 0, id: 0 },
       quality: initialQuality(!deps.isMobile()),
       entry: { intent: null, container: null },
@@ -581,6 +587,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
           ...defaults,
           ...(container ? { recipe: { ...defaults.recipe, container } } : {}),
           firstClipId: nextClipId++,
+          openCount: get().openCount + 1,
           load: { kind: "probing", file, statusText: null },
           quality: initialQuality(get().quality.enabled, get().quality.mode),
         });

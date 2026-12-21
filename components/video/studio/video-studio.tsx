@@ -46,15 +46,17 @@ export function VideoStudio({
   const reset = useVideoStore((s) => s.reset);
   const setTool = useVideoStore((s) => s.setTool);
   const setEntry = useVideoStore((s) => s.setEntry);
+  const openCount = useVideoStore((s) => s.openCount);
   const file = load.kind === "empty" ? null : load.file;
 
   useEffect(() => setEntry({ intent: intent ?? null, container: container ?? null }), [intent, container, setEntry]);
 
-  // On mount, and again for each new file (opening one starts on Trim), pick the page's tool.
+  // On mount, and again for each file opened (opening one starts on Trim), pick the page's tool.
+  // Not on `load.file`: moving or removing clip 1 of a merge changes it without opening a file.
   useEffect(() => {
     const tool = TOOLS.find((t) => t.id === initialTool);
     if (tool) setTool(tool.id);
-  }, [initialTool, file, setTool]);
+  }, [initialTool, openCount, setTool]);
 
   // Phones: from the first state past the dropzone the editor fills the screen (New video undoes it).
   useFullScreenEditor(file !== null);

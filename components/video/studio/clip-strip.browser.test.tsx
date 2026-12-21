@@ -6,6 +6,7 @@ import { BASE_RECIPE, EDIT_LIMITS } from "@/lib/video/recipe";
 import { useVideoStore, type ClipState } from "@/store/useVideoStore";
 import { CLIPS_HINT } from "./clip-strip";
 import { Timeline } from "./timeline";
+import { VideoStudio } from "./video-studio";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,6 +29,7 @@ const LAYOUT = `
   .flex { display: flex; } .flex-col { flex-direction: column; } .flex-1 { flex: 1 1 0%; } .min-w-0 { min-width: 0; } .shrink-0 { flex-shrink: 0; }
   .basis-0 { flex-basis: 0; } .min-w-16 { min-width: 4rem; } .w-full { width: 100%; } .relative { position: relative; }
   .absolute { position: absolute; } .gap-1 { gap: 0.25rem; } .overflow-x-auto { overflow-x: auto; } .hidden { display: none; }
+  ol { margin: 0; padding: 0; list-style: none; }
 `;
 let style: HTMLStyleElement;
 
@@ -61,6 +63,8 @@ async function show(more: Partial<ClipState>[]) {
 const strip = () => host.querySelector('ol[aria-label="Clips"]') as HTMLOListElement;
 const blocks = () => Array.from(strip().querySelectorAll<HTMLButtonElement>("li > button"));
 const names = () => blocks().map((b) => b.getAttribute("aria-label"));
+/** The file names of the blocks, in play order. */
+const fileOrder = () => names().map((n) => n?.split(": ")[1].split(",")[0]);
 const button = (label: string) => host.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement;
 const click = (el: HTMLElement) => act(async () => el.click());
 
@@ -155,33 +159,119 @@ describe("more clips", () => {
     expect(button("Add clip").disabled).toBe(true);
   });
 
-  test("dragging a block shows where it will land and moves it there on release", async () => {
-    await show([{}, {}]);
-    // Synthetic pointers can't be captured; the drag itself is the same.
-    const capture = HTMLElement.prototype.setPointerCapture;
+  test("the active block scrolls into view in the strip", async () => {
+    host.style.width = "500px";
+    await show(Array.from({ length: EDIT_LIMITS.maxClips - 1 }, () => ({})));
+    expect(strip().scrollWidth).toBeGreaterThan(strip().clientWidth);
+    await act(async () => useVideoStore.getState().selectClip(EDIT_LIMITS.maxClips - 1));
+    const last = blocks()[EDIT_LIMITS.maxClips - 1].getBoundingClientRect();
+    expect(last.right).toBeLessThanOrEqual(strip().getBoundingClientRect().right + 0.5);
+    await act(async () => useVideoStore.getState().selectClip(0));
+    expect(strip().scrollLeft).toBe(0);
+  });
+});
+
+describe("dragging a block (mouse or pen)", () => {
+  /** Synthetic pointers can't be captured; everything else about the drag is the same. */
+  let capture: typeof HTMLElement.prototype.setPointerCapture;
+  beforeEach(() => {
+    capture = HTMLElement.prototype.setPointerCapture;
     HTMLElement.prototype.setPointerCapture = () => {};
-    try {
-      const [first, , last] = blocks();
-      const from = first.getBoundingClientRect();
-      const to = last.getBoundingClientRect();
-      const y = from.top + from.height / 2;
-      const fire = (type: string, x: number) =>
-        act(async () => {
-          first.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, clientX: x, clientY: y, button: 0 }));
-        });
-      await fire("pointerdown", from.left + 10);
-      await fire("pointermove", from.left + 12);
-      expect(host.querySelector('[data-testid="clip-drop-line"]')).toBeNull();
-      await fire("pointermove", to.right - 2);
-      expect(host.querySelector('[data-testid="clip-drop-line"]')).not.toBeNull();
-      await fire("pointerup", to.right - 2);
-      await click(first);
-    } finally {
-      HTMLElement.prototype.setPointerCapture = capture;
-    }
-    expect(host.querySelector('[data-testid="clip-drop-line"]')).toBeNull();
-    expect(names().map((n) => n?.split(": ")[1].split(",")[0])).toEqual(["b.mp4", "c.mp4", "a.mp4"]);
+  });
+  afterEach(() => {
+    HTMLElement.prototype.setPointerCapture = capture;
+  });
+
+  const dropLine = () => host.querySelector('[data-testid="clip-drop-line"]');
+  /** A pointer event on `el` at `x` (mid-height of the first block); `buttons` 1 while the button is down. */
+  const fire = (el: Element, type: string, x: number, buttons: number) =>
+    act(async () => {
+      const r = blocks()[0].getBoundingClientRect();
+      el.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: "mouse", clientX: x, clientY: r.top + r.height / 2, button: 0, buttons })
+      );
+    });
+  /** Press the first block and drag it over the right end of the last one. */
+  async function dragFirstToEnd() {
+    const [first] = blocks();
+    const from = first.getBoundingClientRect();
+    const to = blocks()[blocks().length - 1].getBoundingClientRect();
+    await fire(first, "pointerdown", from.left + 10, 1);
+    await fire(first, "pointermove", from.left + 12, 1);
+    expect(dropLine()).toBeNull();
+    await fire(first, "pointermove", to.right - 2, 1);
+    expect(dropLine()).not.toBeNull();
+    return { first, x: to.right - 2 };
+  }
+
+  test("shows where the block will land and moves it there on release", async () => {
+    await show([{}, {}]);
+    const { first, x } = await dragFirstToEnd();
+    await fire(first, "pointerup", x, 0);
+    await click(first);
+    expect(dropLine()).toBeNull();
+    expect(fileOrder()).toEqual(["b.mp4", "c.mp4", "a.mp4"]);
     // The moved clip is the active one (the click after the drop isn't a tap on another clip).
     expect(useVideoStore.getState().activeClip).toBe(2);
+  });
+
+  test("Escape cancels a drag: nothing moves, and the release isn't a tap", async () => {
+    await show([{}, {}]);
+    await click(blocks()[1]);
+    const { first, x } = await dragFirstToEnd();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(dropLine()).toBeNull();
+    expect(first.className).not.toContain("opacity-50");
+    await fire(first, "pointermove", x - 20, 1);
+    expect(dropLine()).toBeNull();
+    await fire(first, "pointerup", x, 0);
+    await click(first);
+    expect(fileOrder()).toEqual(["a.mp4", "b.mp4", "c.mp4"]);
+    expect(useVideoStore.getState().activeClip).toBe(1);
+  });
+
+  test("losing the pointer mid-drag ends it without a move", async () => {
+    await show([{}, {}]);
+    const { first, x } = await dragFirstToEnd();
+    await fire(first, "lostpointercapture", x, 1);
+    expect(dropLine()).toBeNull();
+    await fire(first, "pointerup", x, 0);
+    expect(fileOrder()).toEqual(["a.mp4", "b.mp4", "c.mp4"]);
+  });
+
+  test("a press released off the strip leaves no drag behind: a later hover with no button down does nothing", async () => {
+    await show([{}, {}]);
+    const [first] = blocks();
+    const from = first.getBoundingClientRect();
+    const to = blocks()[2].getBoundingClientRect();
+    await fire(first, "pointerdown", from.left + 10, 1);
+    // The release happens elsewhere (no pointerup on the block); then the mouse just passes over.
+    await fire(document.body, "pointerup", from.left + 10, 0);
+    await fire(first, "pointermove", to.right - 2, 0);
+    expect(dropLine()).toBeNull();
+    expect(first.className).not.toContain("opacity-50");
+    // A real press and drag afterwards works as usual.
+    const { x } = await dragFirstToEnd();
+    await fire(first, "pointerup", x, 0);
+    expect(fileOrder()).toEqual(["b.mp4", "c.mp4", "a.mp4"]);
+  });
+});
+
+describe("on a landing page", () => {
+  test("moving or removing clip 1 keeps the open tool; only a newly opened file starts on the page's tool", async () => {
+    await show([{}]);
+    await act(async () => root.render(createElement(VideoStudio, { initialTool: "size" })));
+    expect(useVideoStore.getState().tool).toBe("size");
+    await act(async () => useVideoStore.getState().setTool("trim"));
+    await click(blocks()[1]);
+    await click(button("Move left"));
+    expect(fileOrder()).toEqual(["b.mp4", "a.mp4"]);
+    expect(useVideoStore.getState().load).toMatchObject({ file: { name: "b.mp4" } });
+    expect(useVideoStore.getState().tool).toBe("trim");
+    await click(button("Remove clip"));
+    expect(useVideoStore.getState().load).toMatchObject({ file: { name: "a.mp4" } });
+    expect(useVideoStore.getState().tool).toBe("trim");
   });
 });

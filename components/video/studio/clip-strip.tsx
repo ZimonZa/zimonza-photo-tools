@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Plus, Trash2 } from "lucide-react";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { EDIT_LIMITS } from "@/lib/video/recipe";
@@ -153,7 +153,7 @@ function StripButton({ label, disabled, onClick, children }: { label: string; di
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-border transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 lg:h-9 lg:w-9"
+      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-border transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 lg:h-9 lg:w-9 [@media(min-width:1024px)_and_(pointer:coarse)]:h-11 [@media(min-width:1024px)_and_(pointer:coarse)]:w-11"
     >
       {children}
     </button>
@@ -171,15 +171,52 @@ export function ClipStrip({ onLeftOut }: { onLeftOut(files: number): void }) {
   const selectClip = useVideoStore((s) => s.selectClip);
   const moveClip = useVideoStore((s) => s.moveClip);
   const removeClip = useVideoStore((s) => s.removeClip);
+  const listRef = useRef<HTMLOListElement>(null);
   const items = useRef<(HTMLLIElement | null)[]>([]);
-  const press = useRef<{ from: number; pointerId: number; x: number; dragging: boolean } | null>(null);
-  /** A drop is followed by a click on the dragged block; that click isn't a tap. */
+  /** A mouse or pen press on a block, captured from the start so its release or cancel always comes back. */
+  const press = useRef<{ from: number; pointerId: number; x: number; dragging: boolean; el: HTMLElement } | null>(null);
+  /** A drop (or a cancelled drag) is followed by a click on the dragged block; that click isn't a tap. */
   const skipClick = useRef(false);
   const [drag, setDrag] = useState<{ from: number; gap: number } | null>(null);
+  const dragging = drag !== null;
 
   // A clip not read yet takes the average width, so the strip doesn't jump much when it is.
   const ready = clips.filter((c) => c.info);
   const unknownWeight = ready.length ? ready.reduce((sum, c) => sum + lengthOf(c), 0) / ready.length : 1;
+
+  // Keep the active block in view (phones fit about two and a half), after a selection or a move.
+  // Only the strip scrolls; the editor around it never does.
+  const order = clips.map((c) => c.id).join();
+  useEffect(() => {
+    const list = listRef.current;
+    const item = items.current[active];
+    if (!list || !item) return;
+    const left = item.offsetLeft;
+    const right = left + item.offsetWidth;
+    if (left < list.scrollLeft) list.scrollLeft = left;
+    else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth;
+  }, [active, order]);
+
+  /** Forget the press (and any drag, which moves nothing), releasing its pointer. */
+  const dropPress = useCallback(() => {
+    const p = press.current;
+    press.current = null;
+    setDrag(null);
+    if (p?.el.hasPointerCapture(p.pointerId)) p.el.releasePointerCapture(p.pointerId);
+  }, []);
+
+  // Escape cancels a drag.
+  useEffect(() => {
+    if (!dragging) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      skipClick.current = true;
+      dropPress();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dragging, dropPress]);
 
   /** The gap under the pointer: 0 before the first block, `clips.length` after the last. */
   const gapAt = (clientX: number) => {
@@ -193,29 +230,34 @@ export function ClipStrip({ onLeftOut }: { onLeftOut(files: number): void }) {
 
   const onPointerDown = (e: PointerEvent<HTMLButtonElement>, index: number) => {
     skipClick.current = false;
+    dropPress();
     // A finger scrolls the strip (phones move clips with the buttons); a mouse or pen drags.
     if (e.button !== 0 || e.pointerType === "touch") return;
-    press.current = { from: index, pointerId: e.pointerId, x: e.clientX, dragging: false };
+    // Captured now, not once it moves: a release anywhere still ends the press (the click still comes).
+    e.currentTarget.setPointerCapture(e.pointerId);
+    press.current = { from: index, pointerId: e.pointerId, x: e.clientX, dragging: false, el: e.currentTarget };
   };
   const onPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
     const p = press.current;
     if (!p || p.pointerId !== e.pointerId) return;
+    // The button came up where we never heard of it: there is no drag.
+    if ((e.buttons & 1) === 0) {
+      dropPress();
+      return;
+    }
     if (!p.dragging) {
       if (Math.abs(e.clientX - p.x) < DRAG_START_PX) return;
       p.dragging = true;
-      e.currentTarget.setPointerCapture(e.pointerId);
     }
     setDrag({ from: p.from, gap: gapAt(e.clientX) });
   };
   const endPress = (e: PointerEvent<HTMLButtonElement>, drop: boolean) => {
     const p = press.current;
     if (!p || p.pointerId !== e.pointerId) return;
-    press.current = null;
-    setDrag(null);
+    dropPress();
     if (!p.dragging) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-    if (!drop) return;
     skipClick.current = true;
+    if (!drop) return;
     const to = landing(p.from, gapAt(e.clientX));
     if (!canMoveClip(clips, p.from, to)) return;
     moveClip(p.from, to);
@@ -236,6 +278,7 @@ export function ClipStrip({ onLeftOut }: { onLeftOut(files: number): void }) {
   return (
     <div className="flex items-center gap-2">
       <ol
+        ref={listRef}
         aria-label="Clips"
         className="relative flex min-w-0 flex-1 touch-pan-x gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:thin]"
       >
@@ -257,12 +300,13 @@ export function ClipStrip({ onLeftOut }: { onLeftOut(files: number): void }) {
               onPointerMove={onPointerMove}
               onPointerUp={(e) => endPress(e, true)}
               onPointerCancel={(e) => endPress(e, false)}
+              onLostPointerCapture={(e) => endPress(e, false)}
               onClick={() => {
                 if (skipClick.current) skipClick.current = false;
                 else selectClip(i);
               }}
               className={cn(
-                "group relative flex h-11 w-full cursor-pointer select-none overflow-hidden rounded-md bg-muted outline-none lg:h-9",
+                "group relative flex h-11 w-full cursor-pointer select-none overflow-hidden rounded-md bg-muted outline-none lg:h-9 [@media(min-width:1024px)_and_(pointer:coarse)]:h-11",
                 drag?.from === i && "opacity-50"
               )}
             >
@@ -298,7 +342,7 @@ export function ClipStrip({ onLeftOut }: { onLeftOut(files: number): void }) {
         <StripButton label="Remove clip" disabled={!canRemoveClip(clips, active)} onClick={remove}>
           <Trash2 className="h-4 w-4" aria-hidden />
         </StripButton>
-        <AddClipButton className="h-11 w-11 lg:h-9 lg:w-auto lg:px-3" onLeftOut={onLeftOut} />
+        <AddClipButton className="h-11 w-11 lg:h-9 lg:w-auto lg:px-3 [@media(min-width:1024px)_and_(pointer:coarse)]:h-11" onLeftOut={onLeftOut} />
       </div>
     </div>
   );
