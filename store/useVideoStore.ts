@@ -3,10 +3,13 @@ import { create, type StoreApi, type UseBoundStore } from "zustand";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { isMobileDevice } from "@/lib/video/estimate";
 import { remapCrop } from "@/lib/video/frame";
+import { ExportCanceledError } from "@/lib/video/errors";
 import { describeExportError, describeStudioStatus } from "@/lib/video/messages";
 import { applyPreset, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
 import { BASE_RECIPE, EDIT_LIMITS, isTimelineRecipe, MB, type Container, type EditRecipe } from "@/lib/video/recipe";
 import { outputStem } from "@/lib/video/outputs/common";
+import { exportGif, GIF_OPTIONS, type GifOptions, type GifResult } from "@/lib/video/outputs/gif";
+import { exportMp3, MP3_BITRATES, type Mp3Options } from "@/lib/video/outputs/mp3";
 import { clipToOutputTime } from "@/lib/video/timeline";
 import type {
   ExportOptions,
@@ -44,6 +47,20 @@ export type LoadState =
   | { kind: "ready"; file: File; info: VideoInfo; previewUrl: string | null; proxy: boolean }
   | { kind: "error"; file: File; message: string };
 
+/** What the export makes: a video (MP4 or WebM, `recipe.container`), an animated GIF, or the sound as an MP3. */
+export type OutputFormat = "video" | "gif" | "mp3";
+
+/** The export's format, and the GIF and MP3 choices (kept while another format is chosen). */
+export interface OutputSettings {
+  format: OutputFormat;
+  /** One of `GIF_OPTIONS.fps`. */
+  gifFps: number;
+  /** One of `GIF_OPTIONS.widths`. */
+  gifWidth: number;
+  /** One of `MP3_BITRATES`. */
+  mp3Kbps: number;
+}
+
 /** A finished file and the object URL its preview, Download and Share use. */
 export interface OutputFile {
   blob: Blob;
@@ -51,6 +68,13 @@ export interface OutputFile {
   url: string;
   /** Its length in seconds (a video part); null when not known. */
   durationSec: number | null;
+}
+
+/** What an export made, before its object URLs. */
+interface MadeOutput {
+  format: OutputFormat;
+  files: Omit<OutputFile, "url">[];
+  picture: { width: number; height: number } | null;
 }
 
 export type ExportState =
@@ -79,10 +103,11 @@ export type ExportState =
 /** A finished export. */
 export interface DoneState {
   kind: "done";
+  format: OutputFormat;
   /** Every file made, in order: the parts of a split, else the one file. */
   files: OutputFile[];
-  /** The picture's size. */
-  picture: { width: number; height: number };
+  /** The picture's size; null for an MP3. */
+  picture: { width: number; height: number } | null;
   /** "Download all (ZIP)" is being made, and why the last one failed. */
   zipping: boolean;
   zipError: string | null;
@@ -111,6 +136,8 @@ export interface VideoStoreDeps {
   canPlay(file: File): Promise<boolean>;
   makeProxy(file: File, info: VideoInfo, signal: AbortSignal): Promise<Blob | null>;
   exportVideo(recipe: EditRecipe, options: ExportOptions): Promise<ExportResult>;
+  exportGif(recipe: EditRecipe, options: GifOptions): Promise<GifResult>;
+  exportMp3(recipe: EditRecipe, options: Mp3Options): Promise<{ blob: Blob; fileName: string }>;
   /** One ZIP of the parts (`zipParts`). */
   zipParts(parts: readonly { blob: Blob; fileName: string }[]): Promise<Blob>;
   /** Hands a file to the browser's download (file-saver's `saveAs`). */
@@ -145,6 +172,8 @@ export interface VideoState {
   sizeDraftError: string | null;
   /** The landing page's intent and format. Opening a file applies the format; `reset` keeps it. */
   entry: VideoEntry;
+  /** What the export makes; a new file starts again from a video. */
+  output: OutputSettings;
 
   openFile(file: File): Promise<void>;
   reset(): void;
@@ -160,6 +189,8 @@ export interface VideoState {
   setTool(t: ToolId): void;
   /** The editor's page says what it is for (set on mount, for the next file opened). */
   setEntry(entry: VideoEntry): void;
+  /** Choose the export's format or a GIF/MP3 setting; the others stay. */
+  setOutput(patch: Partial<OutputSettings>): void;
   /**
    * The player reports where the video paused or looped. Use `seek` to move the video. The time it
    * already holds changes nothing, so a short loop wrapping to its start keeps its quality sample.
@@ -176,6 +207,7 @@ export interface VideoState {
    * sample is made; one in progress stops, and uncovering schedules a fresh one.
    */
   setPreviewSuspended(on: boolean): void;
+  /** Export the current recipe as `output` says. A muted recipe can't make an MP3, so that does nothing. */
   startExport(): Promise<void>;
   cancelExport(): void;
   /**
@@ -200,6 +232,9 @@ export const defaultDeps: VideoStoreDeps = {
   canPlay: async (file) => (await import("@/lib/video/playback")).canPlayNatively(file),
   makeProxy: async (file, info, signal) => (await import("@/lib/video/playback")).makePreviewProxy(file, info, signal),
   exportVideo: async (recipe, options) => (await import("@/lib/video/export")).exportVideo(recipe, options),
+  // The outputs load the export pipeline and their encoders themselves, on first use.
+  exportGif: (recipe, options) => exportGif(recipe, options),
+  exportMp3: (recipe, options) => exportMp3(recipe, options),
   zipParts: async (parts) => (await import("@/lib/video/zip-parts")).zipParts(parts),
   // Static: file-saver is CommonJS, and a dynamic import of it has no `saveAs` in the browser bundle.
   saveFile: async (blob, fileName) => saveAs(blob, fileName),
@@ -237,6 +272,126 @@ function withinLimits(patch: Partial<RecipeEdits>): Partial<RecipeEdits> {
   return out;
 }
 
+type RunningState = Extract<ExportState, { kind: "running" }>;
+
+/** What a job runs with: its cancel signal, and where its progress, status and slow-engine question go. */
+type JobHooks = Required<Pick<ExportOptions, "signal" | "onProgress" | "onStatus" | "confirmFallback">>;
+
+/** How a job ended: with a value, with an error (a cancel is `ExportCanceledError`), or dropped. */
+type JobOutcome<T> = { kind: "done"; value: T } | { kind: "failed"; error: unknown } | { kind: "dropped" };
+
+/** A job's running state as it starts. */
+const startingState = (now: number): RunningState => ({
+  kind: "running",
+  statusText: "Starting…",
+  progress: 0,
+  attempt: 0,
+  startedAt: now,
+  passStartedAt: now,
+  confirm: null,
+});
+
+/**
+ * A cancellable job that reports like an export (progress, status lines, the slow-engine question):
+ * the export itself, or a frame grab. `patch` updates its running state and must ignore a job that
+ * isn't running. One run at a time; a new run or `drop` makes the last one's late reports stale.
+ */
+function createJob(now: () => number, patch: (p: Partial<RunningState>) => void) {
+  let run = 0;
+  let abort: AbortController | null = null;
+  let resolveQuestion: ((answer: FallbackAnswer) => void) | null = null;
+
+  const answer = (a: FallbackAnswer) => {
+    const resolve = resolveQuestion;
+    if (!resolve) return;
+    resolveQuestion = null;
+    patch({ confirm: null });
+    resolve(a);
+  };
+
+  return {
+    /** The slow-engine question is waiting for an answer. */
+    asking: () => resolveQuestion !== null,
+    answer,
+    /** Ask the running job to stop: an open question is answered "cancel" and its signal aborts. */
+    cancel() {
+      answer("cancel");
+      abort?.abort();
+    },
+    /** Stop the job for good (its clip is gone): like `cancel`, and its late results are ignored. */
+    drop() {
+      run++;
+      resolveQuestion?.("cancel");
+      resolveQuestion = null;
+      abort?.abort();
+      abort = null;
+    },
+    async run<T>(work: (hooks: JobHooks) => Promise<T>): Promise<JobOutcome<T>> {
+      const current = ++run;
+      const live = () => current === run;
+      const controller = new AbortController();
+      abort = controller;
+      // A pass can wait for the backup engine's download; its first progress after that puts the
+      // pass's own line back and starts its clock.
+      let passText: string | null = null;
+      let downloading = false;
+      try {
+        const value = await work({
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (!live()) return;
+            if (!downloading) return patch({ progress });
+            downloading = false;
+            patch({ progress, passStartedAt: now(), ...(passText ? { statusText: passText } : {}) });
+          },
+          onStatus: (status) => {
+            if (!live()) return;
+            const statusText = describeStudioStatus(status);
+            downloading = status.phase === "loading-engine";
+            if (status.phase === "part") return patch({ statusText, part: { index: status.index, count: status.count } });
+            if (status.phase !== "encoding") return patch({ statusText });
+            passText = statusText;
+            patch({ statusText, attempt: status.attempt, progress: 0, passStartedAt: now() });
+          },
+          confirmFallback: (confirm) =>
+            new Promise<FallbackAnswer>((resolve) => {
+              if (!live()) return resolve("cancel");
+              resolveQuestion?.("cancel");
+              resolveQuestion = resolve;
+              patch({ confirm });
+            }),
+        });
+        if (!live()) return { kind: "dropped" };
+        return controller.signal.aborted ? { kind: "failed", error: new ExportCanceledError() } : { kind: "done", value };
+      } catch (error) {
+        return live() ? { kind: "failed", error } : { kind: "dropped" };
+      } finally {
+        if (live()) {
+          resolveQuestion?.("cancel");
+          resolveQuestion = null;
+          abort = null;
+        }
+      }
+    },
+  };
+}
+
+/** The error state for a failed job, or idle when it was cancelled. */
+function failedState(error: unknown, targetBytes: number | null): ExportState {
+  const described = describeExportError(error, targetBytes);
+  return described
+    ? { kind: "error", message: described.message, ...(described.hint ? { hint: described.hint } : {}) }
+    : { kind: "idle" };
+}
+
+/** A new clip's output: a video, with the GIF and MP3 defaults (MP3 at its best quality). */
+const defaultOutput = (): OutputSettings => ({
+  format: "video",
+  gifFps: GIF_OPTIONS.defaultFps,
+  gifWidth: GIF_OPTIONS.defaultWidth,
+  mp3Kbps: Math.max(...MP3_BITRATES),
+});
+
 /** Build the editor store. Tests pass fake deps. */
 export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<VideoState>> {
   let sampleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -245,9 +400,6 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
   let loadRun = 0;
   let probeAbort: AbortController | null = null;
   let proxyAbort: AbortController | null = null;
-  let exportAbort: AbortController | null = null;
-  let exportRun = 0;
-  let fallbackResolve: ((answer: FallbackAnswer) => void) | null = null;
   let seekId = 0;
   let previewSuspended = false;
 
@@ -260,6 +412,12 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
   });
 
   return create<VideoState>((set, get) => {
+    const exportJob = createJob(deps.now, (patch) =>
+      set((s) => (s.exportState.kind === "running" ? { exportState: { ...s.exportState, ...patch } } : s))
+    );
+    /** An export (or anything else using the engines for the editor) is running; samples wait. */
+    const busy = () => get().exportState.kind === "running";
+
     /** Stop any pending or running sample. */
     const stopSample = () => {
       if (sampleTimer) clearTimeout(sampleTimer);
@@ -291,7 +449,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
 
     const runSample = async () => {
       const recipe = fullRecipe();
-      if (!recipe || !get().quality.enabled || get().exportState.kind === "running" || previewSuspended) return;
+      if (!recipe || !get().quality.enabled || busy() || previewSuspended) return;
       const run = ++sampleRun;
       const controller = new AbortController();
       sampleAbort = controller;
@@ -318,8 +476,8 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
     /** (Re)start the debounce; called after every change that affects the sample. */
     const scheduleSample = () => {
       stopSample();
-      const { quality, load, exportState } = get();
-      if (load.kind !== "ready" || exportState.kind === "running" || previewSuspended) return;
+      const { quality, load } = get();
+      if (load.kind !== "ready" || busy() || previewSuspended) return;
       if (!quality.enabled) {
         if (quality.status === "working") set({ quality: { ...quality, status: "idle" } });
         return;
@@ -338,11 +496,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
     const releaseClip = () => {
       loadRun++;
       // Cancel a running export: answer an open question "no", abort, and make its late results stale.
-      exportRun++;
-      fallbackResolve?.("cancel");
-      fallbackResolve = null;
-      exportAbort?.abort();
-      exportAbort = null;
+      exportJob.drop();
       probeAbort?.abort();
       probeAbort = null;
       proxyAbort?.abort();
@@ -354,18 +508,44 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       revokeResult(exportState);
     };
 
-    /** A finished video export: every part with its own object URL. */
-    const finishedVideo = (result: ExportResult): ExportState => ({
+    /** Runs the export `output` asks for: the video (every part), the GIF or the MP3. */
+    const makeOutput = async (recipe: EditRecipe, output: OutputSettings, hooks: JobHooks): Promise<MadeOutput> => {
+      switch (output.format) {
+        case "gif": {
+          const gif = await deps.exportGif(recipe, { fps: output.gifFps, width: output.gifWidth, ...hooks });
+          return {
+            format: "gif",
+            files: [{ blob: gif.blob, fileName: gif.fileName, durationSec: null }],
+            picture: { width: gif.width, height: gif.height },
+          };
+        }
+        case "mp3": {
+          const mp3 = await deps.exportMp3(recipe, { kbps: output.mp3Kbps, ...hooks });
+          return { format: "mp3", files: [{ blob: mp3.blob, fileName: mp3.fileName, durationSec: null }], picture: null };
+        }
+        case "video": {
+          const result: ExportResult = await deps.exportVideo(recipe, hooks);
+          return {
+            format: "video",
+            files: result.parts.map((p) => ({ blob: p.blob, fileName: p.fileName, durationSec: p.endSec - p.startSec })),
+            picture: { width: result.width, height: result.height },
+          };
+        }
+      }
+    };
+
+    /** A finished export: every file with its own object URL. */
+    const finished = (made: MadeOutput): DoneState => ({
       kind: "done",
-      files: result.parts.map((p) => ({ blob: p.blob, fileName: p.fileName, url: deps.objectUrl(p.blob), durationSec: p.endSec - p.startSec })),
-      picture: { width: result.width, height: result.height },
+      ...made,
+      files: made.files.map((f) => ({ ...f, url: deps.objectUrl(f.blob) })),
       zipping: false,
       zipError: null,
     });
 
     const clipDefaults = (): Pick<
       VideoState,
-      "recipe" | "presetId" | "targetMb" | "tool" | "playhead" | "currentTime" | "exportState" | "sizeDraftError"
+      "recipe" | "presetId" | "targetMb" | "tool" | "playhead" | "currentTime" | "exportState" | "sizeDraftError" | "output"
     > => ({
       recipe: { ...BASE_RECIPE },
       presetId: "custom",
@@ -375,6 +555,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       currentTime: 0,
       exportState: { kind: "idle" },
       sizeDraftError: null,
+      output: defaultOutput(),
     });
 
     return {
@@ -475,7 +656,8 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
         if (!preset) return;
         const { recipe, targetMb } = get();
         const { file: _file, ...applied } = applyPreset({ ...recipe, file: undefined as unknown as File }, preset, targetMb);
-        set({ recipe: applied, presetId: id });
+        // A preset names a video destination (each is MP4), so it makes a video again.
+        set((s) => ({ recipe: applied, presetId: id, ...(preset.container ? { output: { ...s.output, format: "video" as const } } : {}) }));
         scheduleSample();
       },
 
@@ -489,6 +671,8 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       setTool: (tool) => set({ tool }),
 
       setEntry: (entry) => set({ entry }),
+
+      setOutput: (patch) => set((s) => ({ output: { ...s.output, ...patch } })),
 
       setPlayhead(t) {
         if (t === get().playhead) return;
@@ -526,94 +710,30 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
 
       async startExport() {
         const recipe = fullRecipe();
-        if (!recipe || get().exportState.kind === "running") return;
+        const { output } = get();
+        if (!recipe || busy() || (output.format === "mp3" && recipe.muted)) return;
         stopSample();
         revokeResult(get().exportState);
-        const startedAt = deps.now();
         set((s) => ({
           quality: { ...s.quality, status: s.quality.status === "working" ? "idle" : s.quality.status },
-          exportState: {
-            kind: "running",
-            statusText: "Starting…",
-            progress: 0,
-            attempt: 0,
-            startedAt,
-            passStartedAt: startedAt,
-            confirm: null,
-          },
+          exportState: startingState(deps.now()),
         }));
-        const run = ++exportRun;
-        const controller = new AbortController();
-        exportAbort = controller;
-        const patchRunning = (patch: Partial<Extract<ExportState, { kind: "running" }>>) =>
-          set((s) => (s.exportState.kind === "running" ? { exportState: { ...s.exportState, ...patch } } : s));
-        const targetBytes = recipe.size.kind === "target" ? recipe.size.bytes : null;
-        // A pass can wait for the backup engine's download; its first progress after that puts the
-        // pass's own line back and starts its clock.
-        let passText: string | null = null;
-        let downloading = false;
-
-        try {
-          const result = await deps.exportVideo(recipe, {
-            signal: controller.signal,
-            onProgress: (progress) => {
-              if (run !== exportRun) return;
-              if (!downloading) return patchRunning({ progress });
-              downloading = false;
-              patchRunning({ progress, passStartedAt: deps.now(), ...(passText ? { statusText: passText } : {}) });
-            },
-            onStatus: (status) => {
-              if (run !== exportRun) return;
-              const statusText = describeStudioStatus(status);
-              downloading = status.phase === "loading-engine";
-              if (status.phase === "part") return patchRunning({ statusText, part: { index: status.index, count: status.count } });
-              if (status.phase !== "encoding") return patchRunning({ statusText });
-              passText = statusText;
-              patchRunning({ statusText, attempt: status.attempt, progress: 0, passStartedAt: deps.now() });
-            },
-            confirmFallback: (confirm) =>
-              new Promise<FallbackAnswer>((resolve) => {
-                if (run !== exportRun) return resolve("cancel");
-                fallbackResolve?.("cancel");
-                fallbackResolve = resolve;
-                patchRunning({ confirm });
-              }),
-          });
-          if (run !== exportRun) return; // superseded by a new clip or export
-          if (controller.signal.aborted) set({ exportState: { kind: "idle" } });
-          else set({ exportState: finishedVideo(result) });
-        } catch (e) {
-          if (run !== exportRun) return;
-          const described = describeExportError(e, targetBytes);
-          set({
-            exportState: described
-              ? { kind: "error", message: described.message, ...(described.hint ? { hint: described.hint } : {}) }
-              : { kind: "idle" },
-          });
-        } finally {
-          if (run === exportRun) {
-            fallbackResolve?.("cancel");
-            fallbackResolve = null;
-            exportAbort = null;
-          }
-        }
+        // Only a video uses the target size (a GIF and an MP3 are made at their own quality).
+        const targetBytes = output.format === "video" && recipe.size.kind === "target" ? recipe.size.bytes : null;
+        const outcome = await exportJob.run((hooks) => makeOutput(recipe, output, hooks));
+        if (outcome.kind === "dropped") return; // superseded by a new clip
+        set({ exportState: outcome.kind === "done" ? finished(outcome.value) : failedState(outcome.error, targetBytes) });
         scheduleSample();
       },
 
       cancelExport() {
-        get().answerFallback("cancel");
-        exportAbort?.abort();
+        exportJob.cancel();
       },
 
       answerFallback(answer) {
-        const resolve = fallbackResolve;
-        if (!resolve) return;
-        fallbackResolve = null;
-        set((s) => ({
-          ...(answer === "mp4" ? { recipe: { ...s.recipe, container: "mp4" as const } } : {}),
-          ...(s.exportState.kind === "running" ? { exportState: { ...s.exportState, confirm: null } } : {}),
-        }));
-        resolve(answer);
+        if (!exportJob.asking()) return;
+        if (answer === "mp4") set((s) => ({ recipe: { ...s.recipe, container: "mp4" } }));
+        exportJob.answer(answer);
       },
 
       closeResult() {

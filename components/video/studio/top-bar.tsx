@@ -7,7 +7,7 @@ import { mbText, parseMb } from "@/lib/video/target-mb";
 import { VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
 import { useVideoStore } from "@/store/useVideoStore";
 import { QualitySwitch } from "./quality-switch";
-import { useExportPlan } from "./use-export-plan";
+import { useOutputPlan } from "./export-options";
 import { useIsDesktop } from "./use-is-desktop";
 
 /**
@@ -151,7 +151,7 @@ export function TopBar({
   /** Opens the export view. */
   onExport: () => void;
 }) {
-  const plan = useExportPlan();
+  const plan = useOutputPlan();
   const picker = usePresetPicker();
   const desktop = useIsDesktop();
   // A target that's too small stays exportable: the export view explains it and holds the MB field

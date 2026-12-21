@@ -33,3 +33,33 @@ test("the WhatsApp Status preset opens the export view on the Status split", asy
   const dialog = await openExport(page);
   await expect(dialog.getByRole("button", { name: /^WhatsApp Status \(\d+ s\)$/ })).toHaveAttribute("aria-pressed", "true");
 });
+
+test("GIF: exports a .gif from the editor and shows it", async ({ page }) => {
+  await openClip(page, { seconds: 3, width: 640, height: 360 });
+  const dialog = await openExport(page);
+  await dialog.getByRole("button", { name: "GIF", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Best quality" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Start export" }).click();
+
+  await expect(dialog.getByRole("heading", { name: "Your GIF is ready" })).toBeVisible({ timeout: DONE_TIMEOUT });
+  const preview = dialog.getByRole("img", { name: "GIF preview" });
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBeGreaterThan(0);
+
+  const [gif] = await Promise.all([page.waitForEvent("download"), dialog.getByRole("link", { name: "Download" }).click()]);
+  expect(gif.suggestedFilename()).toBe("test-clip-zimonza.gif");
+  expect(statSync(await gif.path()).size).toBeGreaterThan(0);
+});
+
+test("MP3: exports the sound as a .mp3 with a player", async ({ page }) => {
+  await openClip(page, { seconds: 3, width: 640, height: 360 });
+  const dialog = await openExport(page);
+  await dialog.getByRole("button", { name: "MP3", exact: true }).click();
+  await dialog.getByRole("button", { name: "Start export" }).click();
+
+  await expect(dialog.getByRole("heading", { name: "Your MP3 is ready" })).toBeVisible({ timeout: DONE_TIMEOUT });
+  await expect(dialog.locator("audio[controls]")).toHaveCount(1);
+  const [mp3] = await Promise.all([page.waitForEvent("download"), dialog.getByRole("link", { name: "Download" }).click()]);
+  expect(mp3.suggestedFilename()).toBe("test-clip-zimonza.mp3");
+  expect(statSync(await mp3.path()).size).toBeGreaterThan(0);
+});

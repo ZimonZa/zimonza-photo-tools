@@ -2,9 +2,13 @@ import { act, createElement, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FallbackQuestion } from "@/lib/video/export";
+import { estimateGifBytes, GIF_OPTIONS } from "@/lib/video/outputs/gif";
+import { MP3_BITRATES } from "@/lib/video/outputs/mp3";
 import { PLATFORM_LIMITS } from "@/lib/video/presets";
-import { BASE_RECIPE, EDIT_LIMITS } from "@/lib/video/recipe";
+import { BASE_RECIPE, EDIT_LIMITS, MB } from "@/lib/video/recipe";
+import { formatTime } from "@/lib/video/timeline";
 import { useVideoStore, type DoneState, type ExportState, type OutputFile } from "@/store/useVideoStore";
+import { EstimateLine } from "./estimate-line";
 import { ExportView } from "./export-view";
 import { useExportGuards } from "./use-export-guards";
 
@@ -136,6 +140,7 @@ function showExport(exportState: ExportState, actions: Partial<ReturnType<typeof
   useVideoStore.setState({
     load: { kind: "ready", file, info: INFO, previewUrl: null, proxy: false },
     recipe: { ...BASE_RECIPE },
+    output: { format: "video", gifFps: GIF_OPTIONS.defaultFps, gifWidth: GIF_OPTIONS.defaultWidth, mp3Kbps: Math.max(...MP3_BITRATES) },
     quality: { enabled: false, mode: "original", status: "idle", url: null, estimatedBytes: null },
     exportState,
     sizeDraftError: null,
@@ -154,6 +159,7 @@ const outFile = (fileName: string, url: string, bytes = 10, durationSec: number 
 /** A finished video export of `files` at `width`×`height`. */
 const done = (files: OutputFile[], width = 2, height = 2): DoneState => ({
   kind: "done",
+  format: "video",
   files,
   picture: { width, height },
   zipping: false,
@@ -396,6 +402,152 @@ describe("ExportView", () => {
       await render(createElement(ExportView, { onClose: () => {} }));
       expect(document.querySelectorAll('[aria-label="Parts"] li')).toHaveLength(2);
       expect(document.querySelector('button[aria-label^="Share"]')).toBeNull();
+    });
+  });
+
+  describe("GIF and MP3", () => {
+    const setOutput = (patch: Partial<ReturnType<typeof useVideoStore.getState>["output"]>) =>
+      useVideoStore.setState((s) => ({ output: { ...s.output, ...patch } }));
+    const pressed = (label: string) => button(label).getAttribute("aria-pressed") === "true";
+    const text = (testId: string) => document.querySelector(`[data-testid="${testId}"]`)?.textContent ?? null;
+    const gifMb = (width: number, height: number, fps: number, durationSec = INFO.durationSec) =>
+      (estimateGifBytes({ width, height, fps, durationSec }) / MB).toFixed(1);
+    afterEach(unstubShare);
+
+    test("the format row offers MP4, WebM, GIF and MP3; GIF and MP3 hide the size and the split", async () => {
+      showExport({ kind: "idle" });
+      await render(createElement(ExportView, { onClose: () => {} }));
+      for (const label of ["MP4", "WebM", "GIF", "MP3"]) expect(button(label), label).toBeDefined();
+      expect(pressed("MP4")).toBe(true);
+      expect(host.textContent).toContain("Split into parts");
+
+      await act(async () => button("GIF").click());
+      expect(useVideoStore.getState().output.format).toBe("gif");
+      expect([pressed("GIF"), pressed("MP4")]).toEqual([true, false]);
+      expect(host.textContent).not.toContain("Split into parts");
+      expect(button("Best quality")).toBeUndefined();
+      expect(host.textContent).toContain("Frame rate");
+      expect(host.textContent).toContain("Width");
+
+      await act(async () => button("MP3").click());
+      expect(useVideoStore.getState().output.format).toBe("mp3");
+      expect(host.textContent).toContain("Quality");
+      expect(host.textContent).not.toContain("Frame rate");
+      expect(button("Target")).toBeUndefined();
+
+      await act(async () => button("WebM").click());
+      expect(useVideoStore.getState().output.format).toBe("video");
+      expect(useVideoStore.getState().recipe.container).toBe("webm");
+      expect(host.textContent).toContain("Split into parts");
+    });
+
+    test("GIF: Frame rate and Width set the output, and the estimate is the GIF's at its planned size", async () => {
+      showExport({ kind: "idle" });
+      setOutput({ format: "gif" });
+      await render(createElement(ExportView, { onClose: () => {} }));
+      // 1280×720 at the default width.
+      const w = GIF_OPTIONS.defaultWidth;
+      const h = (w * 720) / 1280;
+      expect(text("export-resolution")).toBe(`${w}×${h}`);
+      expect(text("export-estimate")).toBe(`≈ ${gifMb(w, h, GIF_OPTIONS.defaultFps)} MB`);
+
+      const [fps] = GIF_OPTIONS.fps.filter((f) => f !== GIF_OPTIONS.defaultFps);
+      const width = Math.max(...GIF_OPTIONS.widths);
+      await act(async () => button(`${fps} fps`).click());
+      await act(async () => button(`${width} px`).click());
+      expect(useVideoStore.getState().output).toMatchObject({ gifFps: fps, gifWidth: width });
+      expect(text("export-resolution")).toBe(`${width}×${(width * 720) / 1280}`);
+      expect(text("export-estimate")).toBe(`≈ ${gifMb(width, (width * 720) / 1280, fps)} MB`);
+      expect(host.textContent).not.toContain("This GIF will be large");
+      expect(button("Start export").disabled).toBe(false);
+    });
+
+    test("a GIF over the warning size says about how big it will be and what to do", async () => {
+      const long = { ...INFO, durationSec: 60 };
+      showExport({ kind: "idle" });
+      useVideoStore.setState((s) => ({ load: s.load.kind === "ready" ? { ...s.load, info: long } : s.load }));
+      setOutput({ format: "gif" });
+      await render(createElement(ExportView, { onClose: () => {} }));
+      const w = GIF_OPTIONS.defaultWidth;
+      const bytes = estimateGifBytes({ width: w, height: (w * 720) / 1280, fps: GIF_OPTIONS.defaultFps, durationSec: 60 });
+      expect(bytes).toBeGreaterThan(GIF_OPTIONS.warnBytes);
+      expect(host.textContent).toContain(
+        `This GIF will be large (about ${Math.round(bytes / MB)} MB). Try a shorter trim or a smaller width.`
+      );
+      // A warning, not a block.
+      expect(button("Start export").disabled).toBe(false);
+    });
+
+    test("MP3: Quality sets the bitrate; while muted it is disabled with the reason, and Start waits", async () => {
+      showExport({ kind: "idle" });
+      setOutput({ format: "mp3" });
+      await render(createElement(ExportView, { onClose: () => {} }));
+      const low = Math.min(...MP3_BITRATES);
+      for (const kbps of MP3_BITRATES) expect(button(`${kbps} kbps`)).toBeDefined();
+      await act(async () => button(`${low} kbps`).click());
+      expect(useVideoStore.getState().output.mp3Kbps).toBe(low);
+      expect(text("export-resolution")).toBeNull();
+      expect(text("export-estimate")).toBe(`≈ ${((low * 1000 * INFO.durationSec) / 8 / MB).toFixed(1)} MB · ${formatTime(INFO.durationSec)}`);
+      expect(button("Start export").disabled).toBe(false);
+
+      await act(async () => useVideoStore.setState((s) => ({ recipe: { ...s.recipe, muted: true } })));
+      expect(host.textContent).toContain("Turn the sound on to make an MP3.");
+      // The whole Quality group is disabled (a disabled fieldset).
+      for (const kbps of MP3_BITRATES) expect(button(`${kbps} kbps`).matches(":disabled"), `${kbps} kbps`).toBe(true);
+      expect(button("Start export").disabled).toBe(true);
+    });
+
+    test("a GIF or MP3 names no passes, even when the video has a target size", async () => {
+      showExport({ ...running(null), progress: 0.5, attempt: 1 } as ExportState);
+      useVideoStore.setState((s) => ({ recipe: { ...s.recipe, size: { kind: "target", bytes: 2_000_000 } } }));
+      setOutput({ format: "gif" });
+      await render(createElement(ExportView, { onClose: () => {} }));
+      expect(host.textContent).toContain("50%");
+      expect(host.textContent).not.toContain("Pass 1 of up to");
+    });
+
+    test("the editor's estimate line follows the format: a GIF's size and picture, an MP3's size and length", async () => {
+      showExport({ kind: "idle" });
+      setOutput({ format: "gif" });
+      await render(createElement(EstimateLine));
+      const length = formatTime(INFO.durationSec);
+      const w = GIF_OPTIONS.defaultWidth;
+      expect(text("estimate")).toBe(`≈ ${gifMb(w, (w * 720) / 1280, GIF_OPTIONS.defaultFps)} MB · ${w}×${(w * 720) / 1280} · GIF · ${length}`);
+
+      const kbps = Math.max(...MP3_BITRATES);
+      await act(async () => setOutput({ format: "mp3", mp3Kbps: kbps }));
+      expect(text("estimate")).toBe(`≈ ${((kbps * 1000 * INFO.durationSec) / 8 / MB).toFixed(1)} MB · MP3 · ${length}`);
+      await act(async () => useVideoStore.setState((s) => ({ recipe: { ...s.recipe, muted: true } })));
+      expect(text("estimate")).toBe("Turn the sound on to make an MP3.");
+    });
+
+    test("done GIF: the GIF itself, its size, Download and Share", async () => {
+      stubShare(true);
+      const gif = { ...outFile("clip-zimonza.gif", "blob:gif", 2_500_000, null), blob: new Blob([new Uint8Array(2_500_000)], { type: "image/gif" }) };
+      showExport({ ...done([gif], 480, 270), format: "gif" });
+      await render(createElement(ExportView, { onClose: () => {} }));
+      expect(host.textContent).toContain("Your GIF is ready");
+      const img = document.querySelector("img") as HTMLImageElement;
+      expect([img.getAttribute("src"), img.getAttribute("alt")]).toEqual(["blob:gif", "GIF preview"]);
+      expect(document.querySelector("video")).toBeNull();
+      expect(host.textContent).toContain("2.50 MB · 480×270");
+      const link = document.querySelector("a[download]") as HTMLAnchorElement;
+      expect([link.getAttribute("download"), link.getAttribute("href")]).toEqual(["clip-zimonza.gif", "blob:gif"]);
+      expect(button("Share")).toBeDefined();
+    });
+
+    test("done MP3: an audio player, its size, Download", async () => {
+      const mp3 = outFile("clip-zimonza.mp3", "blob:mp3", 96_000, null);
+      showExport({ ...done([mp3]), format: "mp3", picture: null });
+      await render(createElement(ExportView, { onClose: () => {} }));
+      expect(host.textContent).toContain("Your MP3 is ready");
+      const audio = document.querySelector("audio") as HTMLAudioElement;
+      expect([audio.getAttribute("src"), audio.controls]).toEqual(["blob:mp3", true]);
+      expect(document.querySelector("video")).toBeNull();
+      expect(document.querySelector("img")).toBeNull();
+      expect(host.textContent).toContain("0.10 MB");
+      expect(host.textContent).not.toContain("×");
+      expect((document.querySelector("a[download]") as HTMLAnchorElement).getAttribute("download")).toBe("clip-zimonza.mp3");
     });
   });
 

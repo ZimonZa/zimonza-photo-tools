@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createJobQueue } from "@/lib/video/engines/job-queue";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { ExportCanceledError, TargetNotReachedError } from "@/lib/video/errors";
+import { EngineUnsupportedError, ExportCanceledError, NoEngineError, TargetNotReachedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, FallbackAnswer, SamplePreview } from "@/lib/video/export";
+import { describeExportError } from "@/lib/video/messages";
+import { GIF_OPTIONS, type GifOptions, type GifResult } from "@/lib/video/outputs/gif";
+import { MP3_BITRATES, type Mp3Options } from "@/lib/video/outputs/mp3";
 import { PLATFORM_LIMITS } from "@/lib/video/presets";
 import { EDIT_LIMITS, MB, type EditRecipe } from "@/lib/video/recipe";
 import { createVideoStore, QUALITY_DEBOUNCE_MS, type ProbeStatus, type VideoStoreDeps } from "@/store/useVideoStore";
@@ -48,6 +51,14 @@ const result = (blob = new Blob(["out"])): ExportResult => ({
   elapsedMs: 10,
   info: INFO,
 });
+const gifResult = (): GifResult => ({
+  blob: new Blob(["gif"], { type: "image/gif" }),
+  fileName: "a-zimonza.gif",
+  width: 480,
+  height: 270,
+  frames: 30,
+});
+const mp3Result = () => ({ blob: new Blob(["mp3"], { type: "audio/mpeg" }), fileName: "a-zimonza.mp3" });
 const sample = (bytes = 5_000_000): SamplePreview =>
   ({ blob: new Blob(["s"]), window: { start: 0, end: 3 }, estimatedBytes: bytes, plan: {} }) as unknown as SamplePreview;
 
@@ -60,6 +71,8 @@ function makeDeps(over: Partial<VideoStoreDeps> = {}) {
     makeProxy: vi.fn(async () => null),
     exportVideo: vi.fn(async () => result()),
     previewSample: vi.fn(async () => sample()),
+    exportGif: vi.fn(async () => gifResult()),
+    exportMp3: vi.fn(async () => mp3Result()),
     zipParts: vi.fn(async () => new Blob(["zip"])),
     saveFile: vi.fn(async () => {}),
     objectUrl: vi.fn(() => `blob:${++urlCount}`),
@@ -788,6 +801,138 @@ describe("export", () => {
       await p;
       expect(saveFile).not.toHaveBeenCalled();
       expect(store.getState().exportState.kind).toBe("idle");
+    });
+  });
+
+  describe("GIF and MP3", () => {
+    const running = (store: Awaited<ReturnType<typeof ready>>["store"]) => {
+      const s = store.getState().exportState;
+      if (s.kind !== "running") throw new Error("not running");
+      return s;
+    };
+
+    test("the output starts as a video with the GIF and MP3 defaults; setOutput changes what it names; a new file starts over", async () => {
+      const { store } = await ready();
+      const defaults = { format: "video", gifFps: GIF_OPTIONS.defaultFps, gifWidth: GIF_OPTIONS.defaultWidth, mp3Kbps: Math.max(...MP3_BITRATES) };
+      expect(store.getState().output).toEqual(defaults);
+      store.getState().setOutput({ format: "gif", gifFps: GIF_OPTIONS.fps[1] });
+      expect(store.getState().output).toEqual({ ...defaults, format: "gif", gifFps: GIF_OPTIONS.fps[1] });
+      await store.getState().openFile(file("b.mp4"));
+      expect(store.getState().output).toEqual(defaults);
+    });
+
+    test("a destination preset makes a video again (presets are MP4)", async () => {
+      const { store } = await ready();
+      store.getState().setOutput({ format: "gif" });
+      store.getState().choosePreset("whatsapp-status");
+      expect(store.getState().output.format).toBe("video");
+    });
+
+    test("GIF: exportGif runs the edits at the chosen frame rate and width, with progress, status and the slow-engine question", async () => {
+      const run = deferred<GifResult>();
+      let opts!: GifOptions;
+      let recipe!: EditRecipe;
+      const { store, deps, revoked } = await ready({
+        exportGif: vi.fn((r: EditRecipe, o: GifOptions) => {
+          recipe = r;
+          opts = o;
+          return run.promise;
+        }),
+      });
+      store.getState().updateRecipe({ trim: { start: 1, end: 5 } });
+      store.getState().setOutput({ format: "gif", gifFps: 15, gifWidth: 320 });
+      const p = store.getState().startExport();
+      expect(deps.exportVideo).not.toHaveBeenCalled();
+      expect(recipe).toMatchObject({ trim: { start: 1, end: 5 }, file: { name: "a.mp4" } });
+      expect(opts).toMatchObject({ fps: 15, width: 320 });
+
+      opts.onStatus?.({ phase: "encoding", engine: "webcodecs", attempt: 1 });
+      opts.onProgress?.(0.7);
+      expect(running(store)).toMatchObject({ progress: 0.7, statusText: "Encoding with the fast engine — pass 1" });
+      const answer = opts.confirmFallback!({ reason: "slow", estimatedSec: 60 });
+      expect(running(store).confirm).toEqual({ reason: "slow", estimatedSec: 60 });
+      store.getState().answerFallback("continue");
+      expect(await answer).toBe("continue");
+      expect(running(store).confirm).toBeNull();
+
+      const gif = gifResult();
+      run.resolve(gif);
+      await p;
+      const done = store.getState().exportState;
+      expect(done).toMatchObject({
+        kind: "done",
+        format: "gif",
+        files: [{ blob: gif.blob, fileName: "a-zimonza.gif", url: expect.stringMatching(/^blob:/), durationSec: null }],
+        picture: { width: 480, height: 270 },
+      });
+      store.getState().closeResult();
+      expect(revoked).toContain(done.kind === "done" && done.files[0].url);
+    });
+
+    test("MP3: exportMp3 runs at the chosen bitrate; the result is one MP3 with no picture", async () => {
+      let opts!: Mp3Options;
+      const { store, deps } = await ready({
+        exportMp3: vi.fn(async (_r: EditRecipe, o: Mp3Options) => {
+          opts = o;
+          return mp3Result();
+        }),
+      });
+      store.getState().setOutput({ format: "mp3", mp3Kbps: MP3_BITRATES[0] });
+      await store.getState().startExport();
+      expect(deps.exportVideo).not.toHaveBeenCalled();
+      expect(opts.kbps).toBe(MP3_BITRATES[0]);
+      expect(opts.signal).toBeInstanceOf(AbortSignal);
+      expect(store.getState().exportState).toMatchObject({
+        kind: "done",
+        format: "mp3",
+        files: [{ fileName: "a-zimonza.mp3", url: expect.stringMatching(/^blob:/), durationSec: null }],
+        picture: null,
+      });
+    });
+
+    test("Cancel stops a GIF and returns to idle", async () => {
+      let signal: AbortSignal | undefined;
+      const { store } = await ready({
+        exportGif: (_r: EditRecipe, o: GifOptions) =>
+          new Promise<GifResult>((_res, rej) => {
+            signal = o.signal;
+            o.signal?.addEventListener("abort", () => rej(new ExportCanceledError()));
+          }),
+      });
+      store.getState().setOutput({ format: "gif" });
+      const p = store.getState().startExport();
+      expect(store.getState().exportState.kind).toBe("running");
+      store.getState().cancelExport();
+      await p;
+      expect(signal?.aborted).toBe(true);
+      expect(store.getState().exportState.kind).toBe("idle");
+    });
+
+    test("a muted MP3 is blocked: nothing runs and the export stays idle", async () => {
+      const { store, deps } = await ready();
+      store.getState().updateRecipe({ muted: true });
+      store.getState().setOutput({ format: "mp3" });
+      await store.getState().startExport();
+      expect(deps.exportMp3).not.toHaveBeenCalled();
+      expect(deps.exportVideo).not.toHaveBeenCalled();
+      expect(store.getState().exportState.kind).toBe("idle");
+    });
+
+    test("a GIF or MP3 that fails shows describeExportError's words; a video's target size plays no part", async () => {
+      const unsupported = new EngineUnsupportedError("This browser can't make GIFs. Try Chrome, Edge or Safari.");
+      const noEngine = new NoEngineError("The fast engine can't read this file type.", "The backup engine can't make files this big.");
+      const { store } = await ready({
+        exportGif: vi.fn().mockRejectedValueOnce(unsupported),
+        exportMp3: vi.fn().mockRejectedValueOnce(noEngine),
+      });
+      store.getState().choosePreset("form");
+      store.getState().setOutput({ format: "gif" });
+      await store.getState().startExport();
+      expect(store.getState().exportState).toEqual({ kind: "error", ...describeExportError(unsupported, null) });
+      store.getState().closeResult();
+      store.getState().setOutput({ format: "mp3" });
+      await store.getState().startExport();
+      expect(store.getState().exportState).toEqual({ kind: "error", ...describeExportError(noEngine, null) });
     });
   });
 });

@@ -7,21 +7,16 @@ import { cn } from "@/lib/utils";
 import { MAX_TARGET_MB, MIN_TARGET_MB, mbText, parseMb } from "@/lib/video/target-mb";
 import { partWindows } from "@/lib/video/compose-plan";
 import { exportProgress, timeLeft } from "@/lib/video/messages";
-import { MB, type Container, type QualityLevel } from "@/lib/video/recipe";
-import { useVideoStore } from "@/store/useVideoStore";
-import { SplitControl, useSplitChoice } from "./export-options";
+import { MB, type QualityLevel } from "@/lib/video/recipe";
+import { formatTime } from "@/lib/video/timeline";
+import { useVideoStore, type OutputFormat } from "@/store/useVideoStore";
+import { FormatRow, GifOptions, gifWarning, Mp3Options, SplitControl, useOutputPlan, useSplitChoice } from "./export-options";
 import { PartsList, PRIMARY_LINK, SHARE_FAILED, ShareButton, sizeText, ZipButton } from "./export-result";
 import { FallbackDialog } from "./fallback-dialog";
 import { NoSoundBadge } from "./no-sound-badge";
 import { QualitySwitch } from "./quality-switch";
 import { useDialogKeys } from "./use-dialog-keys";
 import { useExportGuards } from "./use-export-guards";
-import { useExportPlan } from "./use-export-plan";
-
-const FORMATS: { value: Container; label: string }[] = [
-  { value: "mp4", label: "MP4" },
-  { value: "webm", label: "WebM" },
-];
 const SIZE_MODES: { value: "quality" | "target"; label: string }[] = [
   { value: "quality", label: "Best quality" },
   { value: "target", label: "Target" },
@@ -39,20 +34,29 @@ const clock = (ms: number) => {
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 };
 
-/** Format, size, the planned result and Start export. Edits go straight to the recipe, so the estimate stays live. */
+/** The result's title, by what was made. */
+const READY: Record<OutputFormat, string> = { video: "Your video is ready", gif: "Your GIF is ready", mp3: "Your MP3 is ready" };
+
+/**
+ * Format, the format's own settings (a video's size and split, a GIF's frame rate and width, an MP3's
+ * quality), the planned result and Start export. Edits go straight to the store, so the estimate stays live.
+ */
 function SettingsStep({ onClose }: { onClose: () => void }) {
   const recipe = useVideoStore((s) => s.recipe);
+  const format = useVideoStore((s) => s.output.format);
   const targetMb = useVideoStore((s) => s.targetMb);
   const updateRecipe = useVideoStore((s) => s.updateRecipe);
   const startExport = useVideoStore((s) => s.startExport);
-  const plan = useExportPlan();
+  const plan = useOutputPlan();
   const split = useSplitChoice();
   const [draft, setDraft] = useState(() => mbText(recipe.size.kind === "target" ? recipe.size.bytes / MB : targetMb));
   const mb = parseMb(draft);
+  const video = format === "video";
   const isTarget = recipe.size.kind === "target";
-  const draftInvalid = isTarget && mb === null;
-  const blocked = !plan?.ok || draftInvalid || split.invalid;
-  const partCount = plan?.ok ? partWindows(plan.durationSec, recipe.splitSec).length : 1;
+  const draftInvalid = video && isTarget && mb === null;
+  const blocked = !plan?.ok || draftInvalid || (video && split.invalid) || (format === "mp3" && recipe.muted);
+  const partCount = video && plan?.ok ? partWindows(plan.durationSec, recipe.splitSec).length : 1;
+  const warning = format === "gif" && plan?.ok ? gifWarning(plan.estimatedBytes) : null;
 
   const setTarget = (text: string) => {
     setDraft(text);
@@ -62,47 +66,55 @@ function SettingsStep({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="space-y-5">
-      <FieldGroup title="Format">
-        <Segmented<Container> value={recipe.container} onChange={(container) => updateRecipe({ container })} options={FORMATS} />
-      </FieldGroup>
+      <FormatRow />
+      {format === "gif" && <GifOptions />}
+      {format === "mp3" && <Mp3Options />}
 
-      <FieldGroup title="Size">
-        <Segmented<"quality" | "target">
-          value={recipe.size.kind}
-          onChange={(kind) => {
-            if (kind === recipe.size.kind) return;
-            if (kind === "quality") updateRecipe({ size: { kind: "quality", level: "balanced" } });
-            else setTarget(draft);
-          }}
-          options={SIZE_MODES}
-        />
-        {recipe.size.kind === "quality" ? (
-          <Segmented<QualityLevel>
-            value={recipe.size.level}
-            onChange={(level) => updateRecipe({ size: { kind: "quality", level } })}
-            options={LEVELS}
-          />
-        ) : (
-          <div className="space-y-1.5">
-            <UnitField ariaLabel="Target size (MB)" unit="MB" value={draft} invalid={draftInvalid} onChange={setTarget} />
-            <p className="text-xs text-muted-foreground">The file will never be bigger than this.</p>
-          </div>
-        )}
-      </FieldGroup>
+      {video && (
+        <>
+          <FieldGroup title="Size">
+            <Segmented<"quality" | "target">
+              value={recipe.size.kind}
+              onChange={(kind) => {
+                if (kind === recipe.size.kind) return;
+                if (kind === "quality") updateRecipe({ size: { kind: "quality", level: "balanced" } });
+                else setTarget(draft);
+              }}
+              options={SIZE_MODES}
+            />
+            {recipe.size.kind === "quality" ? (
+              <Segmented<QualityLevel>
+                value={recipe.size.level}
+                onChange={(level) => updateRecipe({ size: { kind: "quality", level } })}
+                options={LEVELS}
+              />
+            ) : (
+              <div className="space-y-1.5">
+                <UnitField ariaLabel="Target size (MB)" unit="MB" value={draft} invalid={draftInvalid} onChange={setTarget} />
+                <p className="text-xs text-muted-foreground">The file will never be bigger than this.</p>
+              </div>
+            )}
+          </FieldGroup>
 
-      <SplitControl split={split} targetSize={isTarget} />
+          <SplitControl split={split} targetSize={isTarget} />
+        </>
+      )}
 
       <div className="space-y-2 rounded-xl border border-border bg-card/40 p-3 text-sm">
         {plan?.ok ? (
           <>
-            <p data-testid="export-resolution" className="font-medium tabular-nums">
-              {plan.width}×{plan.height}
-              {plan.steppedDown && <span className="ml-2 text-xs font-normal text-muted-foreground">lowered to fit</span>}
-            </p>
+            {format !== "mp3" && (
+              <p data-testid="export-resolution" className="font-medium tabular-nums">
+                {plan.width}×{plan.height}
+                {plan.steppedDown && <span className="ml-2 text-xs font-normal text-muted-foreground">lowered to fit</span>}
+              </p>
+            )}
             <p data-testid="export-estimate" className="tabular-nums text-muted-foreground">
               ≈ {(plan.estimatedBytes / MB).toFixed(1)} MB
               {partCount > 1 && ` · ${partCount} parts`}
+              {format === "mp3" && ` · ${formatTime(plan.durationSec)}`}
             </p>
+            {warning && <p className="leading-snug text-amber-700 dark:text-amber-500">{warning}</p>}
           </>
         ) : (
           plan && (
@@ -117,7 +129,7 @@ function SettingsStep({ onClose }: { onClose: () => void }) {
             {TARGET_MESSAGE}
           </p>
         )}
-        {recipe.muted && <NoSoundBadge />}
+        {video && recipe.muted && <NoSoundBadge />}
       </div>
 
       <div className="lg:hidden">
@@ -144,8 +156,9 @@ function SettingsStep({ onClose }: { onClose: () => void }) {
  */
 function RunningStep({ onClose }: { onClose: () => void }) {
   const state = useVideoStore((s) => s.exportState);
-  const muted = useVideoStore((s) => s.recipe.muted);
-  const targetSize = useVideoStore((s) => s.recipe.size.kind === "target");
+  const muted = useVideoStore((s) => s.recipe.muted && s.output.format === "video");
+  // A GIF or MP3 is made at its own quality, so only a video's target size runs passes.
+  const targetSize = useVideoStore((s) => s.output.format === "video" && s.recipe.size.kind === "target");
   const cancelExport = useVideoStore((s) => s.cancelExport);
   const answerFallback = useVideoStore((s) => s.answerFallback);
   const [tick, setTick] = useState(() => Date.now());
@@ -205,8 +218,9 @@ function RunningStep({ onClose }: { onClose: () => void }) {
 }
 
 /**
- * The result. One file: the video, its size, Edit again, Share (where the browser can share it) and
- * Download. A split: every part with its own Download and Share, then Download all (ZIP).
+ * The result. One file: the video (the GIF itself, or an audio player for an MP3), its size, Edit
+ * again, Share (where the browser can share it) and Download. A split: every part with its own
+ * Download and Share, then Download all (ZIP).
  */
 function DoneStep({ onClose }: { onClose: () => void }) {
   const state = useVideoStore((s) => s.exportState);
@@ -215,7 +229,7 @@ function DoneStep({ onClose }: { onClose: () => void }) {
   const downloadZip = useVideoStore((s) => s.downloadZip);
   const [shareFailed, setShareFailed] = useState(false);
   if (state.kind !== "done") return null;
-  const { files, picture } = state;
+  const { files, picture, format } = state;
   const onShareFailed = () => setShareFailed(true);
   const editAgain = (
     <Button
@@ -235,8 +249,9 @@ function DoneStep({ onClose }: { onClose: () => void }) {
   );
   const details = (
     <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-sm font-medium tabular-nums">
-      {files.length > 1 ? `${files.length} parts` : sizeText(files[0].blob.size)} · {picture.width}×{picture.height}
-      {muted && <NoSoundBadge />}
+      {files.length > 1 ? `${files.length} parts` : sizeText(files[0].blob.size)}
+      {picture && ` · ${picture.width}×${picture.height}`}
+      {muted && format === "video" && <NoSoundBadge />}
     </p>
   );
 
@@ -254,7 +269,14 @@ function DoneStep({ onClose }: { onClose: () => void }) {
   const [file] = files;
   return (
     <div className="space-y-4">
-      <video aria-label="Exported video" src={file.url} controls playsInline className="max-h-[50vh] w-full rounded-xl bg-black" />
+      {format === "video" && (
+        <video aria-label="Exported video" src={file.url} controls playsInline className="max-h-[50vh] w-full rounded-xl bg-black" />
+      )}
+      {format === "gif" && (
+        // eslint-disable-next-line @next/next/no-img-element -- a local object URL, not an optimisable image
+        <img src={file.url} alt="GIF preview" className="mx-auto max-h-[50vh] rounded-xl bg-black object-contain" />
+      )}
+      {format === "mp3" && <audio aria-label="Exported MP3" src={file.url} controls className="w-full" />}
       {details}
       <div className="flex gap-2">
         {editAgain}
@@ -300,6 +322,7 @@ function ErrorStep({ onClose }: { onClose: () => void }) {
 export function ExportView({ onClose }: { onClose: () => void }) {
   const load = useVideoStore((s) => s.load);
   const kind = useVideoStore((s) => s.exportState.kind);
+  const doneFormat = useVideoStore((s) => (s.exportState.kind === "done" ? s.exportState.format : "video"));
   const closeResult = useVideoStore((s) => s.closeResult);
   const panel = useRef<HTMLDivElement>(null);
   useExportGuards(kind === "running");
@@ -326,7 +349,7 @@ export function ExportView({ onClose }: { onClose: () => void }) {
 
   if (load.kind !== "ready") return null;
   const title =
-    kind === "running" ? "Exporting…" : kind === "done" ? "Your video is ready" : kind === "error" ? "Export failed" : "Export";
+    kind === "running" ? "Exporting…" : kind === "done" ? READY[doneFormat] : kind === "error" ? "Export failed" : "Export";
 
   return (
     <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm lg:flex lg:items-center lg:justify-center lg:p-6">
