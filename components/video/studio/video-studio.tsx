@@ -134,7 +134,6 @@ function EditorShell() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const frameOpen = useVideoStore((s) => s.frame !== null);
-  const editInPhotoTools = useEditInPhotoTools();
   // The export view or Save frame covers the preview.
   const covered = exportOpen || frameOpen;
   const [headerH, setHeaderH] = useState<number | null>(null);
@@ -255,7 +254,13 @@ function EditorShell() {
         </aside>
       )}
       {exportOpen && <ExportView onClose={() => setExportOpen(false)} />}
-      <SaveFrameDialog onEditInPhotoTools={editInPhotoTools} />
+      {frameOpen && <SaveFrame />}
     </div>
   );
+}
+
+/** Save frame, whose "Edit in photo tools" goes through Next's router: mounted only while it is open. */
+function SaveFrame() {
+  const editInPhotoTools = useEditInPhotoTools();
+  return <SaveFrameDialog onEditInPhotoTools={editInPhotoTools} />;
 }
