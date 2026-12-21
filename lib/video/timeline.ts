@@ -1,4 +1,4 @@
-/** Timeline math for the trim editor. Times are seconds, x is pixels along the track. */
+/** Timeline math for the trim editor and the clip strip. Times are seconds, x is pixels along the track. */
 import type { EditRecipe, TrimRange } from "@/lib/video/recipe";
 
 /** Shortest trim the handles can be dragged to, in seconds. */
@@ -66,6 +66,51 @@ export function outputLength(recipe: Pick<EditRecipe, "trim" | "speed" | "loop">
   const { start, end } = playedRange(recipe.trim, durationSec);
   const speed = recipe.speed > 0 ? recipe.speed : 1;
   return ((end - start) / speed) * Math.max(1, recipe.loop);
+}
+
+/** One clip of a merge, for the timeline math: its trim (null = the whole clip) and its own length. */
+export interface TimelineClip {
+  trim: TrimRange | null;
+  durationSec: number;
+}
+
+/** Seconds of a clip that play: its trim kept inside the clip, or the whole clip. */
+export function playedLength(clip: TimelineClip): number {
+  const { start, end } = playedRange(clip.trim, clip.durationSec);
+  return end - start;
+}
+
+/**
+ * Clip `index`'s place in a merged result, in output seconds: where its played part starts
+ * (`offsetSec`, in the first play of a loop; reverse plays the later clips first) and the whole
+ * result's length (`totalSec`, after speed and loop). With one clip: 0 and its `outputLength`.
+ */
+export function clipPlacement(
+  clips: readonly TimelineClip[],
+  timing: Pick<EditRecipe, "speed" | "reverse" | "loop">,
+  index: number
+): { offsetSec: number; totalSec: number } {
+  const speed = timing.speed > 0 ? timing.speed : 1;
+  const lengths = clips.map(playedLength);
+  const before = lengths.reduce((sum, len, i) => ((timing.reverse ? i > index : i < index) ? sum + len : sum), 0);
+  const all = lengths.reduce((sum, len) => sum + len, 0);
+  return { offsetSec: before / speed, totalSec: (all / speed) * Math.max(1, timing.loop) };
+}
+
+/** A copy of `list` with the item at `from` moved to `to`; the items between shift by one. */
+export function moveItem<T>(list: readonly T[], from: number, to: number): T[] {
+  const out = list.slice();
+  const [item] = out.splice(from, 1);
+  out.splice(to, 0, item);
+  return out;
+}
+
+/** Where the item at `index` sits after `moveItem(list, from, to)`. */
+export function indexAfterMove(index: number, from: number, to: number): number {
+  if (index === from) return to;
+  if (from < index && index <= to) return index - 1;
+  if (to <= index && index < from) return index + 1;
+  return index;
 }
 
 /**

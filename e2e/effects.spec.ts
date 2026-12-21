@@ -1,17 +1,8 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { closeSheet, estimate, gotoStudio, isPhone, openClip, openTool, previewCanvas, tapOrClick, track } from "./fixtures";
+import { closeSheet, estimate, estimateSec, gotoStudio, isPhone, openClip, openTool, previewCanvas, tapOrClick, track } from "./fixtures";
 
 /** The hidden `<video>` the live preview draws from. */
 const liveVideo = (page: Page) => page.getByLabel("Preview", { exact: true }).locator('video[aria-hidden="true"]');
-
-/** The result's length on the estimate line ("… · MP4 · 0:04.0"), in seconds. */
-async function estimateSec(page: Page): Promise<number> {
-  const text = await estimate(page).innerText();
-  const times = Array.from(text.matchAll(/(\d+):(\d\d\.\d)/g));
-  if (!times.length) throw new Error(`No length on the estimate line: ${text}`);
-  const [, min, sec] = times[times.length - 1];
-  return Number(min) * 60 + Number(sec);
-}
 
 test.beforeEach(async ({ page }) => gotoStudio(page));
 

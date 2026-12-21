@@ -11,8 +11,9 @@ export interface ClipOptions {
 
 /**
  * Record an animated canvas plus a 440 Hz tone with MediaRecorder inside the page, then put the
- * result (`test-clip.mp4`) on the dropzone's file input. Fails fast when the browser can't record
- * `mime` or the recorder errors, and records once more when a take comes out without a picture.
+ * result (`test-clip.mp4`) on the page's first file input: the dropzone's, or "+ Add clip"'s once a
+ * clip is open. Fails fast when the browser can't record `mime` or the recorder errors, and records
+ * once more when a take comes out without a picture.
  */
 export async function recordClip(page: Page, opts: ClipOptions = {}): Promise<void> {
   const {
@@ -148,6 +149,15 @@ export const num = async (loc: Locator, attr = "aria-valuenow") => Number(await 
 export async function estimateMb(page: Page): Promise<number> {
   const text = await estimate(page).innerText();
   return Number(/≈ ([\d.]+) MB/.exec(text)![1]);
+}
+
+/** The result's length on the estimate line ("… · MP4 · 0:04.0"), in seconds. */
+export async function estimateSec(page: Page): Promise<number> {
+  const text = await estimate(page).innerText();
+  const times = Array.from(text.matchAll(/(\d+):(\d\d\.\d)/g));
+  if (!times.length) throw new Error(`No length on the estimate line: ${text}`);
+  const [, min, sec] = times[times.length - 1];
+  return Number(min) * 60 + Number(sec);
 }
 
 /** Close the phone's open tool sheet (Done), if one is open. */

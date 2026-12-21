@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { VideoInfo } from "@/lib/video/engines/types";
-import { containSize, previewCanvasSize, previewFadeGain, previewFrame } from "@/lib/video/preview-render";
+import { containSize, previewCanvasSize, previewClipFrame, previewFadeGain, previewFrame } from "@/lib/video/preview-render";
 import { BASE_RECIPE, type EditRecipe } from "@/lib/video/recipe";
 
 describe("containSize", () => {
@@ -118,5 +118,65 @@ describe("previewFadeGain", () => {
   test("with loops, the fade out waits for the last play", () => {
     // Shows the first play of three: the fade out at the end of the 30 s result never reaches it.
     expect(previewFadeGain({ ...timing, loop: 3, fadeOutSec: 1 }, 10, 9.9)).toBe(1);
+  });
+});
+
+describe("previewClipFrame (a merge)", () => {
+  const PORTRAIT: VideoInfo = { ...INFO, width: 720, height: 1280, durationSec: 6 };
+  const more = (trim: { start: number; end: number } | null = null, crop: EditRecipe["crop"] = null) => ({
+    file: new File([new Uint8Array(1)], "b.mp4"),
+    trim,
+    crop,
+  });
+
+  test("clip 1 previews exactly as on its own", () => {
+    expect(previewClipFrame(r(), [INFO], 0)).toEqual(previewFrame(INFO, r()));
+    expect(previewClipFrame(r({ trim: { start: 1, end: 4 } }), [INFO, PORTRAIT], 0)).toMatchObject({
+      out: { width: 1280, height: 720 },
+      edits: { crop: null, fit: null },
+      trim: { start: 1, end: 4 },
+    });
+  });
+
+  test("a later clip plays in the whole video's frame, with its own trim, clamped crop and fit", () => {
+    const recipe = r({ moreClips: [more({ start: 2, end: 99 }, { left: 1, top: 0, width: 5000, height: 641 })] });
+    expect(previewClipFrame(recipe, [INFO, PORTRAIT], 1)).toEqual({
+      out: { width: 1280, height: 720 },
+      edits: { rotate: 0, flipH: false, flipV: false, crop: { left: 0, top: 0, width: 720, height: 640 }, fit: "blur" },
+      trim: { start: 2, end: 6 },
+    });
+    // An exact frame's own fit applies to a clip of another shape.
+    const exact = r({ moreClips: [more()], frame: { kind: "exact", width: 1280, height: 720, fit: "cover" } });
+    expect(previewClipFrame(exact, [INFO, PORTRAIT], 1).edits.fit).toBe("cover");
+  });
+
+  test("while another clip is still being read, or the merge can't be planned, the clip previews on its own", () => {
+    const recipe = r({ moreClips: [more({ start: 1, end: 3 })] });
+    expect(previewClipFrame(recipe, [null, PORTRAIT], 1)).toMatchObject({
+      out: { width: 720, height: 1280 },
+      edits: { fit: null },
+      trim: { start: 1, end: 3 },
+    });
+    const tooSmall = { ...recipe, size: { kind: "target" as const, bytes: 1000 } };
+    expect(previewClipFrame(tooSmall, [INFO, PORTRAIT], 1).out).toEqual({ width: 720, height: 1280 });
+  });
+
+  test("needs the clip's own details", () => {
+    expect(() => previewClipFrame(r({ moreClips: [more()] }), [INFO, null], 1)).toThrow();
+  });
+});
+
+describe("previewFadeGain in a merge", () => {
+  const timing = { trim: null, speed: 1, reverse: false, loop: 1, fadeInSec: 1, fadeOutSec: 1 };
+
+  test("a clip placed after others misses the fade in; the last one fades out at the whole result's end", () => {
+    // Clip 2 of two 10 s clips: it starts at 10 s of a 20 s result.
+    const second = { offsetSec: 10, totalSec: 20 };
+    expect(previewFadeGain(timing, 10, 0, second)).toBe(1);
+    expect(previewFadeGain(timing, 10, 9.5, second)).toBe(0.5);
+    // Clip 1 fades in, and never reaches the fade out at 20 s.
+    const first = { offsetSec: 0, totalSec: 20 };
+    expect(previewFadeGain(timing, 10, 0.5, first)).toBe(0.5);
+    expect(previewFadeGain(timing, 10, 9.9, first)).toBe(1);
   });
 });

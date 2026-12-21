@@ -6,6 +6,7 @@ import { Slider } from "@/components/ui";
 import { EDIT_LIMITS } from "@/lib/video/recipe";
 import { cn } from "@/lib/utils";
 import { useVideoStore } from "@/store/useVideoStore";
+import { useClips } from "../use-clips";
 
 const OPTIONS: { label: "On" | "Off"; muted: boolean; icon: LucideIcon }[] = [
   { label: "On", muted: false, icon: Volume2 },
@@ -14,15 +15,16 @@ const OPTIONS: { label: "On" | "Off"; muted: boolean; icon: LucideIcon }[] = [
 
 /**
  * Sound: On | Off as two large options (a radio group), so a muted export is never a surprise.
- * While On (and the clip has sound), a Volume slider: 100 % = unchanged, above it louder.
+ * While On (and a clip has sound), a Volume slider: 100 % = unchanged, above it louder.
  */
 export function SoundPanel() {
-  const load = useVideoStore((s) => s.load);
+  const { clips } = useClips();
   const muted = useVideoStore((s) => s.recipe.muted);
   const volume = useVideoStore((s) => s.recipe.volume);
   const updateRecipe = useVideoStore((s) => s.updateRecipe);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const hasAudio = load.kind === "ready" ? load.info.hasAudio : true;
+  // A merge has sound when any of its clips does, as the planner counts it.
+  const hasAudio = clips.length ? clips.some((c) => c.info?.hasAudio ?? c.status !== "error") : true;
 
   const choose = (next: boolean) => {
     if (next !== muted) updateRecipe({ muted: next });

@@ -6,7 +6,7 @@ import { Segmented, Toggle } from "@/components/ui";
 import { InvalidEditError, ReverseTooLongError } from "@/lib/video/errors";
 import { planOutput } from "@/lib/video/plan-output";
 import { EDIT_LIMITS } from "@/lib/video/recipe";
-import { useVideoStore, type LoadState, type RecipeEdits } from "@/store/useVideoStore";
+import { planInputsOf, useVideoStore, type PlanInputs, type RecipeEdits } from "@/store/useVideoStore";
 
 /** Fade lengths offered: Off, then the ones within the limits. */
 const FADES = [0.5, 1, 2, 3].filter((s) => s >= EDIT_LIMITS.minFadeSec && s <= EDIT_LIMITS.maxFadeSec);
@@ -41,12 +41,13 @@ function StepButton({ label, disabled, onClick, children }: { label: string; dis
 
 /**
  * Why the effects can't be exported, in the planner's own words: reverse on a selection longer
- * than the limit, or an edit out of range (fades longer than the video). Null when they can.
+ * than the limit, or an edit out of range (fades longer than the video). Null when they can, and
+ * while a clip is still being read.
  */
-function effectsProblem(recipe: RecipeEdits, load: LoadState): string | null {
-  if (load.kind !== "ready") return null;
+function effectsProblem(inputs: PlanInputs | null): string | null {
+  if (!inputs?.ready) return null;
   try {
-    planOutput(load.info, { ...recipe, file: load.file });
+    planOutput(inputs.info, inputs.recipe, inputs.moreInfos);
     return null;
   } catch (e) {
     return e instanceof InvalidEditError || e instanceof ReverseTooLongError ? e.message : null;
@@ -56,10 +57,11 @@ function effectsProblem(recipe: RecipeEdits, load: LoadState): string | null {
 /** Reverse, loop (plays) and fades. Each writes its recipe field; the store keeps them within the limits. */
 export function EffectsPanel() {
   const load = useVideoStore((s) => s.load);
+  const clips = useVideoStore((s) => s.clips);
   const recipe = useVideoStore((s) => s.recipe);
   const updateRecipe = useVideoStore((s) => s.updateRecipe);
   const { reverse, loop, fadeInSec, fadeOutSec } = recipe;
-  const problem = effectsProblem(recipe, load);
+  const problem = effectsProblem(planInputsOf({ load, recipe, clips }));
   // Picking the choice that is already on changes nothing (and keeps the preset).
   const edit = (patch: Partial<RecipeEdits>) => {
     if ((Object.keys(patch) as (keyof RecipeEdits)[]).some((k) => patch[k] !== recipe[k])) updateRecipe(patch);
