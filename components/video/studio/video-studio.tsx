@@ -7,8 +7,10 @@ import type { Container } from "@/lib/video/recipe";
 import { useVideoStore, type ToolId, type VideoIntent } from "@/store/useVideoStore";
 import { BottomSheet } from "./bottom-sheet";
 import { CropEditor } from "./crop-editor";
+import { useEditInPhotoTools } from "./edit-in-photo-tools";
 import { EstimateLine } from "./estimate-line";
 import { ExportView } from "./export-view";
+import { MergeHint } from "./merge-hint";
 import { CropPanel } from "./panels/crop-panel";
 import { EffectsPanel } from "./panels/effects-panel";
 import { RotatePanel } from "./panels/rotate-panel";
@@ -18,6 +20,7 @@ import { SpeedPanel } from "./panels/speed-panel";
 import { TextPanel } from "./panels/text-panel";
 import { TrimPanel } from "./panels/trim-panel";
 import { PreviewPlayer } from "./preview-player";
+import { SaveFrameDialog } from "./save-frame";
 import { Timeline } from "./timeline";
 import { TOOLS, ToolRail } from "./tool-rail";
 import { TopBar } from "./top-bar";
@@ -126,6 +129,10 @@ function EditorShell() {
   const desktop = useIsDesktop();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const frameOpen = useVideoStore((s) => s.frame !== null);
+  const editInPhotoTools = useEditInPhotoTools();
+  // The export view or Save frame covers the preview.
+  const covered = exportOpen || frameOpen;
   const [headerH, setHeaderH] = useState<number | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
 
@@ -141,8 +148,8 @@ function EditorShell() {
     return () => ro.disconnect();
   }, []);
 
-  // The export view covers the preview: no quality samples meanwhile (the player pauses itself).
-  useEffect(() => setPreviewSuspended(exportOpen), [exportOpen, setPreviewSuspended]);
+  // Covered, the preview makes no quality samples (the player pauses itself).
+  useEffect(() => setPreviewSuspended(covered), [covered, setPreviewSuspended]);
   useEffect(() => () => setPreviewSuspended(false), [setPreviewSuspended]);
   if (load.kind !== "ready") return null;
   const toolLabel = TOOLS.find((t) => t.id === tool)?.label ?? "";
@@ -189,14 +196,14 @@ function EditorShell() {
         className="flex min-h-[min(32dvh,calc(100%_-_20rem))] min-w-0 flex-1 flex-col bg-black/30 lg:col-start-2 lg:row-start-2 lg:min-h-0"
       >
         {cropping ? (
-          <CropEditor info={load.info} previewUrl={load.previewUrl} suspended={exportOpen} />
+          <CropEditor info={load.info} previewUrl={load.previewUrl} suspended={covered} />
         ) : (
           <PreviewPlayer
             file={load.file}
             info={load.info}
             previewUrl={load.previewUrl}
             proxy={load.proxy}
-            suspended={exportOpen}
+            suspended={covered}
           />
         )}
       </section>
@@ -210,6 +217,7 @@ function EditorShell() {
         )}
       >
         <Timeline file={load.file} info={load.info} />
+        <MergeHint />
       </section>
 
       {phoneSheet && (
@@ -235,6 +243,7 @@ function EditorShell() {
         </aside>
       )}
       {exportOpen && <ExportView onClose={() => setExportOpen(false)} />}
+      <SaveFrameDialog onEditInPhotoTools={editInPhotoTools} />
     </div>
   );
 }

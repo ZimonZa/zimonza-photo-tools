@@ -5,9 +5,10 @@ import { isMobileDevice } from "@/lib/video/estimate";
 import { remapCrop } from "@/lib/video/frame";
 import { ExportCanceledError } from "@/lib/video/errors";
 import { describeExportError, describeStudioStatus } from "@/lib/video/messages";
-import { applyPreset, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
+import { applyPreset, PLATFORM_LIMITS, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
 import { BASE_RECIPE, EDIT_LIMITS, isTimelineRecipe, MB, type Container, type EditRecipe } from "@/lib/video/recipe";
 import { outputStem } from "@/lib/video/outputs/common";
+import type { FrameFormat, GrabFrameOptions } from "@/lib/video/outputs/frame";
 import { exportGif, GIF_OPTIONS, type GifOptions, type GifResult } from "@/lib/video/outputs/gif";
 import { exportMp3, MP3_BITRATES, type Mp3Options } from "@/lib/video/outputs/mp3";
 import { clipToOutputTime } from "@/lib/video/timeline";
@@ -113,6 +114,17 @@ export interface DoneState {
   zipError: string | null;
 }
 
+/** The Save frame dialog: the frame's time in the output, the photo's format, and its grab. */
+export interface FrameState {
+  atSec: number;
+  format: FrameFormat;
+  /** Running (progress and the slow-engine question as an export's), the photo, or why it failed. */
+  job:
+    | Extract<ExportState, { kind: "running" }>
+    | { kind: "done"; file: OutputFile; width: number; height: number }
+    | { kind: "error"; message: string; hint?: string };
+}
+
 export interface QualityState {
   enabled: boolean;
   mode: "original" | "compressed";
@@ -138,6 +150,12 @@ export interface VideoStoreDeps {
   exportVideo(recipe: EditRecipe, options: ExportOptions): Promise<ExportResult>;
   exportGif(recipe: EditRecipe, options: GifOptions): Promise<GifResult>;
   exportMp3(recipe: EditRecipe, options: Mp3Options): Promise<{ blob: Blob; fileName: string }>;
+  grabFrame(
+    recipe: EditRecipe,
+    atOutputSec: number,
+    format: FrameFormat,
+    options: GrabFrameOptions
+  ): Promise<{ blob: Blob; fileName: string; width: number; height: number }>;
   /** One ZIP of the parts (`zipParts`). */
   zipParts(parts: readonly { blob: Blob; fileName: string }[]): Promise<Blob>;
   /** Hands a file to the browser's download (file-saver's `saveAs`). */
@@ -172,8 +190,10 @@ export interface VideoState {
   sizeDraftError: string | null;
   /** The landing page's intent and format. Opening a file applies the format; `reset` keeps it. */
   entry: VideoEntry;
-  /** What the export makes; a new file starts again from a video. */
+  /** What the export makes; a new file starts again from a video (or the page's format). */
   output: OutputSettings;
+  /** The Save frame dialog, while open. */
+  frame: FrameState | null;
 
   openFile(file: File): Promise<void>;
   reset(): void;
@@ -219,6 +239,15 @@ export interface VideoState {
   closeResult(): void;
   /** Zip every part of the result and save the ZIP as `<name>-zimonza.zip`. */
   downloadZip(): Promise<void>;
+  /**
+   * Open Save frame on the frame under the playhead (its time in the output) and grab it as a JPEG.
+   * Does nothing before a clip is ready or while an export runs.
+   */
+  openFrame(): void;
+  /** Grab the same frame again in `format`; the last photo's URL is revoked. */
+  setFrameFormat(format: FrameFormat): void;
+  /** Close Save frame: a running grab stops and the photo's URL is revoked. */
+  closeFrame(): void;
 }
 
 /** Real engines; export.ts pulls in the encoders, so it is only imported when an export or sample runs. */
@@ -235,6 +264,7 @@ export const defaultDeps: VideoStoreDeps = {
   // The outputs load the export pipeline and their encoders themselves, on first use.
   exportGif: (recipe, options) => exportGif(recipe, options),
   exportMp3: (recipe, options) => exportMp3(recipe, options),
+  grabFrame: async (recipe, at, format, options) => (await import("@/lib/video/outputs/frame")).grabFrame(recipe, at, format, options),
   zipParts: async (parts) => (await import("@/lib/video/zip-parts")).zipParts(parts),
   // Static: file-saver is CommonJS, and a dynamic import of it has no `saveAs` in the browser bundle.
   saveFile: async (blob, fileName) => saveAs(blob, fileName),
@@ -308,6 +338,14 @@ function createJob(now: () => number, patch: (p: Partial<RunningState>) => void)
     patch({ confirm: null });
     resolve(a);
   };
+  /** Stop the job for good: like `cancel`, and its late results are ignored. */
+  const drop = () => {
+    run++;
+    resolveQuestion?.("cancel");
+    resolveQuestion = null;
+    abort?.abort();
+    abort = null;
+  };
 
   return {
     /** The slow-engine question is waiting for an answer. */
@@ -318,16 +356,11 @@ function createJob(now: () => number, patch: (p: Partial<RunningState>) => void)
       answer("cancel");
       abort?.abort();
     },
-    /** Stop the job for good (its clip is gone): like `cancel`, and its late results are ignored. */
-    drop() {
-      run++;
-      resolveQuestion?.("cancel");
-      resolveQuestion = null;
-      abort?.abort();
-      abort = null;
-    },
+    drop,
+    /** Run `work`; a run still going is dropped first. */
     async run<T>(work: (hooks: JobHooks) => Promise<T>): Promise<JobOutcome<T>> {
-      const current = ++run;
+      drop();
+      const current = run;
       const live = () => current === run;
       const controller = new AbortController();
       abort = controller;
@@ -392,6 +425,22 @@ const defaultOutput = (): OutputSettings => ({
   mp3Kbps: Math.max(...MP3_BITRATES),
 });
 
+/**
+ * What the landing page sets up for each new file: a format page's container, Compress's target
+ * size, Split's WhatsApp Status parts, and To GIF / To MP3's output format.
+ */
+function entryChoices(
+  entry: VideoEntry,
+  defaults: { recipe: RecipeEdits; output: OutputSettings; targetMb: number }
+): { recipe: RecipeEdits; output: OutputSettings } {
+  const recipe = { ...defaults.recipe, ...(entry.container ? { container: entry.container } : {}) };
+  const output = { ...defaults.output };
+  if (entry.intent === "compress") recipe.size = { kind: "target", bytes: Math.round(defaults.targetMb * MB) };
+  if (entry.intent === "split") recipe.splitSec = PLATFORM_LIMITS.whatsappStatusSeconds;
+  if (entry.intent === "gif" || entry.intent === "mp3") output.format = entry.intent;
+  return { recipe, output };
+}
+
 /** Build the editor store. Tests pass fake deps. */
 export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<VideoState>> {
   let sampleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -415,8 +464,11 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
     const exportJob = createJob(deps.now, (patch) =>
       set((s) => (s.exportState.kind === "running" ? { exportState: { ...s.exportState, ...patch } } : s))
     );
-    /** An export (or anything else using the engines for the editor) is running; samples wait. */
-    const busy = () => get().exportState.kind === "running";
+    const frameJob = createJob(deps.now, (patch) =>
+      set((s) => (s.frame?.job.kind === "running" ? { frame: { ...s.frame, job: { ...s.frame.job, ...patch } } } : s))
+    );
+    /** An export or a frame grab is using the engines; samples wait. */
+    const busy = () => get().exportState.kind === "running" || get().frame?.job.kind === "running";
 
     /** Stop any pending or running sample. */
     const stopSample = () => {
@@ -488,6 +540,32 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       }, QUALITY_DEBOUNCE_MS);
     };
 
+    /** Revoke the photo's URL, if Save frame has one. */
+    const revokeFrame = (frame: FrameState | null) => {
+      if (frame?.job.kind === "done") deps.revoke(frame.job.file.url);
+    };
+
+    /** Grab Save frame's photo (again): its time, in its format. */
+    const grabFrame = async () => {
+      const recipe = fullRecipe();
+      const open = get().frame;
+      if (!recipe || !open) return;
+      revokeFrame(open);
+      stopSample();
+      set({ frame: { ...open, job: startingState(deps.now()) } });
+      const outcome = await frameJob.run((hooks) => deps.grabFrame(recipe, open.atSec, open.format, hooks));
+      const frame = get().frame;
+      if (outcome.kind === "dropped" || !frame) return; // closed, or grabbing again
+      if (outcome.kind === "done") {
+        const { blob, fileName, width, height } = outcome.value;
+        set({ frame: { ...frame, job: { kind: "done", file: { blob, fileName, url: deps.objectUrl(blob), durationSec: null }, width, height } } });
+      } else {
+        const failed = failedState(outcome.error, null);
+        set({ frame: failed.kind === "error" ? { ...frame, job: failed } : null });
+      }
+      scheduleSample();
+    };
+
     /** Revoke the URLs of a finished export's files. */
     const revokeResult = (state: ExportState) => {
       if (state.kind === "done") for (const f of state.files) deps.revoke(f.url);
@@ -495,8 +573,9 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
 
     const releaseClip = () => {
       loadRun++;
-      // Cancel a running export: answer an open question "no", abort, and make its late results stale.
+      // Cancel a running export or frame grab: answer an open question "no", abort, and make its late results stale.
       exportJob.drop();
+      frameJob.drop();
       probeAbort?.abort();
       probeAbort = null;
       proxyAbort?.abort();
@@ -506,6 +585,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       if (load.kind === "ready" && load.previewUrl) deps.revoke(load.previewUrl);
       if (quality.url) deps.revoke(quality.url);
       revokeResult(exportState);
+      revokeFrame(get().frame);
     };
 
     /** Runs the export `output` asks for: the video (every part), the GIF or the MP3. */
@@ -545,7 +625,16 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
 
     const clipDefaults = (): Pick<
       VideoState,
-      "recipe" | "presetId" | "targetMb" | "tool" | "playhead" | "currentTime" | "exportState" | "sizeDraftError" | "output"
+      | "recipe"
+      | "presetId"
+      | "targetMb"
+      | "tool"
+      | "playhead"
+      | "currentTime"
+      | "exportState"
+      | "sizeDraftError"
+      | "output"
+      | "frame"
     > => ({
       recipe: { ...BASE_RECIPE },
       presetId: "custom",
@@ -556,6 +645,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       exportState: { kind: "idle" },
       sizeDraftError: null,
       output: defaultOutput(),
+      frame: null,
     });
 
     return {
@@ -569,10 +659,9 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
         releaseClip();
         const run = loadRun;
         const defaults = clipDefaults();
-        const { container } = get().entry;
         set({
           ...defaults,
-          ...(container ? { recipe: { ...defaults.recipe, container } } : {}),
+          ...entryChoices(get().entry, defaults),
           load: { kind: "probing", file, statusText: null },
           quality: initialQuality(get().quality.enabled, get().quality.mode),
         });
@@ -625,6 +714,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
         }
         set({ load: { kind: "ready", file, info, previewUrl, proxy } });
         scheduleSample();
+        if (get().entry.intent === "frame") get().openFrame();
       },
 
       reset() {
@@ -731,9 +821,32 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       },
 
       answerFallback(answer) {
+        // A frame grab's window is always MP4, so only the export's question offers "mp4".
+        if (frameJob.asking()) return frameJob.answer(answer);
         if (!exportJob.asking()) return;
         if (answer === "mp4") set((s) => ({ recipe: { ...s.recipe, container: "mp4" } }));
         exportJob.answer(answer);
+      },
+
+      openFrame() {
+        const { load, recipe, currentTime, frame } = get();
+        if (load.kind !== "ready" || busy() || frame) return;
+        set({ frame: { atSec: clipToOutputTime(recipe, load.info.durationSec, currentTime), format: "jpeg", job: startingState(deps.now()) } });
+        void grabFrame();
+      },
+
+      setFrameFormat(format) {
+        const { frame } = get();
+        if (!frame || (frame.format === format && frame.job.kind !== "error")) return;
+        set({ frame: { ...frame, format } });
+        void grabFrame();
+      },
+
+      closeFrame() {
+        frameJob.drop();
+        revokeFrame(get().frame);
+        set({ frame: null });
+        scheduleSample();
       },
 
       closeResult() {

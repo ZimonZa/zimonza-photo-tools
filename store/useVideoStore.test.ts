@@ -5,6 +5,7 @@ import { EngineUnsupportedError, ExportCanceledError, NoEngineError, TargetNotRe
 import type { ExportOptions, ExportResult, FallbackAnswer, SamplePreview } from "@/lib/video/export";
 import { describeExportError } from "@/lib/video/messages";
 import { GIF_OPTIONS, type GifOptions, type GifResult } from "@/lib/video/outputs/gif";
+import type { FrameFormat, GrabFrameOptions } from "@/lib/video/outputs/frame";
 import { MP3_BITRATES, type Mp3Options } from "@/lib/video/outputs/mp3";
 import { PLATFORM_LIMITS } from "@/lib/video/presets";
 import { EDIT_LIMITS, MB, type EditRecipe } from "@/lib/video/recipe";
@@ -59,6 +60,13 @@ const gifResult = (): GifResult => ({
   frames: 30,
 });
 const mp3Result = () => ({ blob: new Blob(["mp3"], { type: "audio/mpeg" }), fileName: "a-zimonza.mp3" });
+type Grabbed = { blob: Blob; fileName: string; width: number; height: number };
+const grabbed = (format: FrameFormat = "jpeg"): Grabbed => ({
+  blob: new Blob(["frame"], { type: `image/${format}` }),
+  fileName: `a-zimonza-frame.${format === "jpeg" ? "jpg" : "png"}`,
+  width: 1920,
+  height: 1080,
+});
 const sample = (bytes = 5_000_000): SamplePreview =>
   ({ blob: new Blob(["s"]), window: { start: 0, end: 3 }, estimatedBytes: bytes, plan: {} }) as unknown as SamplePreview;
 
@@ -73,6 +81,7 @@ function makeDeps(over: Partial<VideoStoreDeps> = {}) {
     previewSample: vi.fn(async () => sample()),
     exportGif: vi.fn(async () => gifResult()),
     exportMp3: vi.fn(async () => mp3Result()),
+    grabFrame: vi.fn(async (_r: EditRecipe, _t: number, format: FrameFormat) => grabbed(format)),
     zipParts: vi.fn(async () => new Blob(["zip"])),
     saveFile: vi.fn(async () => {}),
     objectUrl: vi.fn(() => `blob:${++urlCount}`),
@@ -1161,6 +1170,161 @@ describe("superseded work", () => {
   });
 });
 
+describe("save frame", () => {
+  type GrabCall = { recipe: EditRecipe; at: number; format: FrameFormat; options: GrabFrameOptions; run: Deferred<Grabbed> };
+  /** A grabFrame that waits for each call to be resolved by hand. */
+  const manualGrab = () => {
+    const calls: GrabCall[] = [];
+    const grabFrame = vi.fn((recipe: EditRecipe, at: number, format: FrameFormat, options: GrabFrameOptions = {}) => {
+      const run = deferred<Grabbed>();
+      calls.push({ recipe, at, format, options, run });
+      return run.promise;
+    });
+    return { calls, grabFrame };
+  };
+  const frameJob = (store: Awaited<ReturnType<typeof ready>>["store"]) => store.getState().frame?.job;
+
+  test("openFrame grabs a JPEG at the output time of the playhead, with progress, then keeps the photo and its URL", async () => {
+    const { calls, grabFrame } = manualGrab();
+    const { store } = await ready({ grabFrame });
+    // Trim 10..30 at 2× speed: clip time 20 plays at (20 - 10) / 2 = 5 s of the output.
+    store.getState().updateRecipe({ trim: { start: 10, end: 30 }, speed: 2 });
+    store.getState().seek(20);
+    store.getState().openFrame();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ at: 5, format: "jpeg", recipe: { file: { name: "a.mp4" }, speed: 2 } });
+    expect(store.getState().frame).toMatchObject({ atSec: 5, format: "jpeg", job: { kind: "running", progress: 0 } });
+
+    calls[0].options.onStatus?.({ phase: "encoding", engine: "webcodecs", attempt: 1 });
+    calls[0].options.onProgress?.(0.5);
+    expect(frameJob(store)).toMatchObject({ kind: "running", progress: 0.5, statusText: "Encoding with the fast engine — pass 1" });
+    // The export is untouched.
+    expect(store.getState().exportState.kind).toBe("idle");
+
+    const photo = grabbed();
+    calls[0].run.resolve(photo);
+    await vi.waitFor(() => expect(frameJob(store)?.kind).toBe("done"));
+    expect(frameJob(store)).toEqual({
+      kind: "done",
+      file: { blob: photo.blob, fileName: "a-zimonza-frame.jpg", url: expect.stringMatching(/^blob:/), durationSec: null },
+      width: 1920,
+      height: 1080,
+    });
+  });
+
+  test("the live time is the playhead while the video plays", async () => {
+    const { store, deps } = await ready();
+    store.getState().reportTime(12);
+    store.getState().openFrame();
+    expect(deps.grabFrame).toHaveBeenCalledWith(expect.anything(), 12, "jpeg", expect.anything());
+  });
+
+  test("PNG grabs the same moment again as a PNG: the JPEG's URL is revoked; a grab still running is aborted and its late photo ignored", async () => {
+    const { calls, grabFrame } = manualGrab();
+    const { store, revoked } = await ready({ grabFrame });
+    store.getState().seek(3);
+    store.getState().openFrame();
+    calls[0].run.resolve(grabbed());
+    await vi.waitFor(() => expect(frameJob(store)?.kind).toBe("done"));
+    const jpegUrl = (frameJob(store) as { file: { url: string } }).file.url;
+
+    store.getState().setFrameFormat("png");
+    expect(revoked).toContain(jpegUrl);
+    expect(calls[1]).toMatchObject({ at: 3, format: "png" });
+    expect(store.getState().frame).toMatchObject({ format: "png", job: { kind: "running" } });
+
+    store.getState().setFrameFormat("jpeg");
+    expect(calls[1].options.signal?.aborted).toBe(true);
+    calls[1].run.resolve(grabbed("png"));
+    calls[2].run.resolve(grabbed("jpeg"));
+    await vi.waitFor(() => expect(frameJob(store)?.kind).toBe("done"));
+    expect(store.getState().frame).toMatchObject({ format: "jpeg", job: { file: { fileName: "a-zimonza-frame.jpg" } } });
+  });
+
+  test("closeFrame aborts a running grab, revokes the photo's URL and closes; a late photo is never kept", async () => {
+    const { calls, grabFrame } = manualGrab();
+    const { store, deps, revoked } = await ready({ grabFrame });
+    store.getState().openFrame();
+    store.getState().closeFrame();
+    expect(calls[0].options.signal?.aborted).toBe(true);
+    expect(store.getState().frame).toBeNull();
+    calls[0].run.resolve(grabbed());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().frame).toBeNull();
+    expect(deps.objectUrl).toHaveBeenCalledTimes(1); // the preview only
+
+    store.getState().openFrame();
+    calls[1].run.resolve(grabbed());
+    await vi.waitFor(() => expect(frameJob(store)?.kind).toBe("done"));
+    const url = (frameJob(store) as { file: { url: string } }).file.url;
+    store.getState().closeFrame();
+    expect(revoked).toContain(url);
+  });
+
+  test("a new file and New video close the dialog and revoke the photo's URL", async () => {
+    const { store, revoked } = await ready();
+    store.getState().openFrame();
+    await vi.waitFor(() => expect(frameJob(store)?.kind).toBe("done"));
+    const first = (frameJob(store) as { file: { url: string } }).file.url;
+    await store.getState().openFile(file("b.mp4"));
+    expect(store.getState().frame).toBeNull();
+    expect(revoked).toContain(first);
+
+    store.getState().openFrame();
+    await vi.waitFor(() => expect(frameJob(store)?.kind).toBe("done"));
+    const second = (frameJob(store) as { file: { url: string } }).file.url;
+    store.getState().reset();
+    expect(store.getState().frame).toBeNull();
+    expect(revoked).toContain(second);
+  });
+
+  test("a failed grab shows describeExportError's words, never its own", async () => {
+    const noEngine = new NoEngineError("The fast engine can't read this file type.", "The backup engine can't make files this big.");
+    const { store } = await ready({ grabFrame: vi.fn().mockRejectedValueOnce(noEngine) });
+    store.getState().openFrame();
+    await vi.waitFor(() => expect(frameJob(store)?.kind).toBe("error"));
+    expect(frameJob(store)).toEqual({ kind: "error", ...describeExportError(noEngine, null) });
+  });
+
+  test("the slow-engine question goes to the dialog, and answerFallback answers it", async () => {
+    const { calls, grabFrame } = manualGrab();
+    const { store } = await ready({ grabFrame });
+    store.getState().openFrame();
+    const answer = calls[0].options.confirmFallback!({ reason: "slow", estimatedSec: 30 });
+    expect(frameJob(store)).toMatchObject({ kind: "running", confirm: { reason: "slow", estimatedSec: 30 } });
+    store.getState().answerFallback("continue");
+    expect(await answer).toBe("continue");
+    expect(frameJob(store)).toMatchObject({ kind: "running", confirm: null });
+  });
+
+  test("no quality sample runs while a frame is grabbed; one runs again after", async () => {
+    const { calls, grabFrame } = manualGrab();
+    const { store, deps } = await ready({ grabFrame });
+    await vi.advanceTimersByTimeAsync(QUALITY_DEBOUNCE_MS);
+    const before = vi.mocked(deps.previewSample).mock.calls.length;
+    store.getState().openFrame();
+    store.getState().seek(4);
+    await vi.advanceTimersByTimeAsync(QUALITY_DEBOUNCE_MS * 2);
+    expect(vi.mocked(deps.previewSample).mock.calls.length).toBe(before);
+    calls[0].run.resolve(grabbed());
+    await vi.waitFor(() => expect(frameJob(store)?.kind).toBe("done"));
+    await vi.advanceTimersByTimeAsync(QUALITY_DEBOUNCE_MS);
+    expect(vi.mocked(deps.previewSample).mock.calls.length).toBe(before + 1);
+  });
+
+  test("nothing opens while an export runs or before a clip is ready", async () => {
+    const run = deferred<ExportResult>();
+    const { store, deps } = await ready({ exportVideo: vi.fn(() => run.promise) });
+    void store.getState().startExport();
+    store.getState().openFrame();
+    expect(store.getState().frame).toBeNull();
+    const empty = createVideoStore(makeDeps().deps);
+    empty.getState().openFrame();
+    expect(empty.getState().frame).toBeNull();
+    expect(deps.grabFrame).not.toHaveBeenCalled();
+  });
+});
+
 describe("page entry", () => {
   test("setEntry stores the page's intent and container; reset and a new file keep it", async () => {
     const { store } = await ready();
@@ -1189,5 +1353,49 @@ describe("page entry", () => {
     store.getState().setEntry({ intent: null, container: null });
     await store.getState().openFile(file("c.mp4"));
     expect(store.getState().recipe.container).toBe("mp4");
+  });
+
+  const openFrom = async (intent: NonNullable<ReturnType<ReturnType<typeof createVideoStore>["getState"]>["entry"]["intent"]>) => {
+    const made = makeDeps();
+    const store = createVideoStore(made.deps);
+    store.getState().setEntry({ intent, container: null });
+    await store.getState().openFile(file());
+    return { ...made, store };
+  };
+
+  test("To GIF and To MP3 preselect the export's format", async () => {
+    expect((await openFrom("gif")).store.getState().output.format).toBe("gif");
+    expect((await openFrom("mp3")).store.getState().output.format).toBe("mp3");
+  });
+
+  test("Split preselects the WhatsApp Status split", async () => {
+    const { store } = await openFrom("split");
+    expect(store.getState().recipe.splitSec).toBe(PLATFORM_LIMITS.whatsappStatusSeconds);
+  });
+
+  test("Compress starts the size on Target, at the target MB", async () => {
+    const { store } = await openFrom("compress");
+    expect(store.getState().recipe.size).toEqual({ kind: "target", bytes: Math.round(store.getState().targetMb * MB) });
+  });
+
+  test("Save frame opens the frame dialog once the file is ready, grabbing the first frame", async () => {
+    const { store, deps } = await openFrom("frame");
+    expect(store.getState().frame).toMatchObject({ atSec: 0, format: "jpeg" });
+    expect(deps.grabFrame).toHaveBeenCalledTimes(1);
+  });
+
+  test("Merge and Convert change nothing else; no intent is a plain video", async () => {
+    for (const intent of ["merge", "convert"] as const) {
+      const { store } = await openFrom(intent);
+      const s = store.getState();
+      expect([s.output.format, s.recipe.splitSec, s.recipe.size.kind, s.frame]).toEqual(["video", null, "quality", null]);
+    }
+  });
+
+  test("each new file starts from the page's choices again", async () => {
+    const { store } = await openFrom("gif");
+    store.getState().setOutput({ format: "video" });
+    await store.getState().openFile(file("b.mp4"));
+    expect(store.getState().output.format).toBe("gif");
   });
 });

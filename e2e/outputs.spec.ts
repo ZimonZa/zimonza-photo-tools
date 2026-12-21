@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
-import { expect, test } from "@playwright/test";
-import { gotoStudio, openClip, openExport, presetPicker } from "./fixtures";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { exportDialog, gotoStudio, isPhone, openClip, openExport, openTool, presetPicker, tapOrClick } from "./fixtures";
 
 /** Long enough for the slowest output here (a split of three parts). */
 const DONE_TIMEOUT = 150_000;
@@ -62,4 +62,83 @@ test("MP3: exports the sound as a .mp3 with a player", async ({ page }) => {
   const [mp3] = await Promise.all([page.waitForEvent("download"), dialog.getByRole("link", { name: "Download" }).click()]);
   expect(mp3.suggestedFilename()).toBe("test-clip-zimonza.mp3");
   expect(statSync(await mp3.path()).size).toBeGreaterThan(0);
+});
+
+test.describe("Save frame", () => {
+  const frameDialog = (page: Page) => page.getByRole("dialog", { name: "Save frame" });
+
+  /** Open a 640×360 clip and Save frame from the Trim panel (both layouts have it there). */
+  async function saveFrame(page: Page, info: TestInfo) {
+    await openClip(page, { seconds: 3, width: 640, height: 360 });
+    const trim = await openTool(page, info, "Trim");
+    await tapOrClick(trim.getByRole("button", { name: "Save frame" }), info);
+    const dialog = frameDialog(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("img", { name: "Frame preview" })).toBeVisible({ timeout: DONE_TIMEOUT });
+    return dialog;
+  }
+
+  test("JPG: the frame downloads as a .jpg", async ({ page }, info) => {
+    const dialog = await saveFrame(page, info);
+    await expect(dialog.getByRole("button", { name: "JPG", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(dialog).toContainText("640×360");
+    const [jpg] = await Promise.all([page.waitForEvent("download"), tapOrClick(dialog.getByRole("link", { name: "Download" }), info)]);
+    expect(jpg.suggestedFilename()).toBe("test-clip-zimonza-frame.jpg");
+    expect(statSync(await jpg.path()).size).toBeGreaterThan(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  });
+
+  test("Edit in photo tools lands on /resize/ with the frame as the one image in the queue", async ({ page }, info) => {
+    const dialog = await saveFrame(page, info);
+    await tapOrClick(dialog.getByRole("button", { name: "Edit in photo tools" }), info);
+    await expect(page).toHaveURL(/\/resize\/$/);
+    await expect(page.locator('button[aria-label^="Select "]')).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Select test-clip-zimonza-frame.jpg" })).toBeVisible();
+  });
+
+  test("the top bar has Save frame on computers", async ({ page }, info) => {
+    test.skip(isPhone(info), "phones keep it in the Trim panel");
+    await openClip(page, { seconds: 3, width: 640, height: 360 });
+    const topBar = page.locator("header").filter({ has: page.getByRole("button", { name: "Export", exact: true }) });
+    await topBar.getByRole("button", { name: "Save frame" }).click();
+    await expect(frameDialog(page)).toBeVisible();
+  });
+});
+
+test.describe("page intents", () => {
+  test("/video/to-gif/: the export opens on GIF", async ({ page }, info) => {
+    await page.goto("/video/to-gif/");
+    await openClip(page, { seconds: 2 });
+    await tapOrClick(page.getByRole("button", { name: "Export", exact: true }), info);
+    await expect(exportDialog(page).getByRole("button", { name: "GIF", exact: true })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("/video/split/: the export opens on the WhatsApp Status split", async ({ page }, info) => {
+    await page.goto("/video/split/");
+    await openClip(page, { seconds: 2 });
+    await tapOrClick(page.getByRole("button", { name: "Export", exact: true }), info);
+    await expect(exportDialog(page).getByRole("button", { name: /^WhatsApp Status/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("/video/compress/: the export opens on a target size", async ({ page }, info) => {
+    await page.goto("/video/compress/");
+    await openClip(page, { seconds: 2 });
+    await tapOrClick(page.getByRole("button", { name: "Export", exact: true }), info);
+    const dialog = exportDialog(page);
+    await expect(dialog.getByRole("button", { name: "Target", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(dialog.getByRole("textbox", { name: "Target size (MB)" })).toBeVisible();
+  });
+
+  test("/video/frame/: Save frame opens once the file is ready", async ({ page }) => {
+    await page.goto("/video/frame/");
+    await openClip(page, { seconds: 2 });
+    await expect(page.getByRole("dialog", { name: "Save frame" })).toBeVisible();
+  });
+
+  test("/video/merge/: the strip says how to add clips", async ({ page }) => {
+    await page.goto("/video/merge/");
+    await openClip(page, { seconds: 2 });
+    await expect(page.getByText("Add more clips with + to join them")).toBeVisible();
+  });
 });

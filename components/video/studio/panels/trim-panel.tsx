@@ -4,6 +4,7 @@ import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui";
 import { dragTrim, trimOrNull } from "@/lib/video/timeline";
 import { useVideoStore } from "@/store/useVideoStore";
+import { SaveFrameButton } from "../save-frame";
 
 /** A seconds field with one decimal. Edits are kept as text while typing and applied on Enter or leaving the field. */
 function SecondsField({ label, value, onCommit }: { label: string; value: number; onCommit(sec: number): void }) {
@@ -67,6 +68,7 @@ export function TrimPanel() {
       <Button variant="ghost" className="w-full" disabled={trim === null} onClick={() => updateRecipe({ trim: null })}>
         Reset trim
       </Button>
+      <SaveFrameButton className="w-full" />
     </div>
   );
 }

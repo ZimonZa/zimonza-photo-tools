@@ -8,6 +8,7 @@ import { VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
 import { useVideoStore } from "@/store/useVideoStore";
 import { QualitySwitch } from "./quality-switch";
 import { useOutputPlan } from "./export-options";
+import { SaveFrameButton } from "./save-frame";
 import { useIsDesktop } from "./use-is-desktop";
 
 /**
@@ -178,6 +179,7 @@ export function TopBar({
           <div className="hidden shrink-0 lg:ml-auto lg:block">
             <QualitySwitch />
           </div>
+          <SaveFrameButton labelClassName="sr-only xl:not-sr-only" />
         </>
       )}
       <button
