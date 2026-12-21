@@ -4,7 +4,9 @@ import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui";
 import { dragTrim, trimOrNull } from "@/lib/video/timeline";
 import { useVideoStore } from "@/store/useVideoStore";
+import { ActiveClipLine, ClipNotice } from "../clip-strip";
 import { SaveFrameButton } from "../save-frame";
+import { useClips } from "../use-clips";
 
 /** A seconds field with one decimal. Edits are kept as text while typing and applied on Enter or leaving the field. */
 function SecondsField({ label, value, onCommit }: { label: string; value: number; onCommit(sec: number): void }) {
@@ -39,20 +41,21 @@ function SecondsField({ label, value, onCommit }: { label: string; value: number
   );
 }
 
-/** Start and end in seconds, buttons that take them from the playhead, and a reset. */
+/** Start and end in seconds, buttons that take them from the playhead, and a reset, for the active clip (each clip of a merge has its own trim). */
 export function TrimPanel() {
-  const load = useVideoStore((s) => s.load);
-  const trim = useVideoStore((s) => s.recipe.trim);
+  const { active, activeClip } = useClips();
   const currentTime = useVideoStore((s) => s.currentTime);
-  const updateRecipe = useVideoStore((s) => s.updateRecipe);
-  if (load.kind !== "ready") return null;
-  const duration = load.info.durationSec;
+  const setTrim = useVideoStore((s) => s.setTrim);
+  if (!activeClip) return null;
+  if (activeClip.status !== "ready" || !activeClip.info) return <ClipNotice clip={activeClip} index={active} className="py-6 text-sm" />;
+  const { trim } = activeClip;
+  const duration = activeClip.info.durationSec;
   const range = trim ?? { start: 0, end: duration };
-  const move = (handle: "start" | "end", t: number) =>
-    updateRecipe({ trim: trimOrNull(dragTrim(range, handle, t, duration), duration, handle) });
+  const move = (handle: "start" | "end", t: number) => setTrim(trimOrNull(dragTrim(range, handle, t, duration), duration, handle));
 
   return (
     <div className="space-y-3">
+      <ActiveClipLine />
       <div className="grid grid-cols-2 gap-3">
         <SecondsField label="Start (s)" value={range.start} onCommit={(t) => move("start", t)} />
         <SecondsField label="End (s)" value={range.end} onCommit={(t) => move("end", t)} />
@@ -65,7 +68,7 @@ export function TrimPanel() {
           Use playhead as end
         </Button>
       </div>
-      <Button variant="ghost" className="w-full" disabled={trim === null} onClick={() => updateRecipe({ trim: null })}>
+      <Button variant="ghost" className="w-full" disabled={trim === null} onClick={() => setTrim(null)}>
         Reset trim
       </Button>
       <SaveFrameButton className="w-full" />

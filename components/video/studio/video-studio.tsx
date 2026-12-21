@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import type { Container } from "@/lib/video/recipe";
 import { useVideoStore, type ToolId, type VideoIntent } from "@/store/useVideoStore";
 import { BottomSheet } from "./bottom-sheet";
+import { ClipNotice } from "./clip-strip";
 import { CropEditor } from "./crop-editor";
 import { useEditInPhotoTools } from "./edit-in-photo-tools";
 import { EstimateLine } from "./estimate-line";
@@ -25,6 +26,7 @@ import { Timeline } from "./timeline";
 import { TOOLS, ToolRail } from "./tool-rail";
 import { TopBar } from "./top-bar";
 import { PHONE_TOUCH } from "./touch";
+import { useClips } from "./use-clips";
 import { useFullScreenEditor } from "./use-full-screen-editor";
 import { useIsDesktop } from "./use-is-desktop";
 import { VideoDropzone } from "./video-dropzone";
@@ -47,15 +49,17 @@ export function VideoStudio({
   const reset = useVideoStore((s) => s.reset);
   const setTool = useVideoStore((s) => s.setTool);
   const setEntry = useVideoStore((s) => s.setEntry);
+  const openCount = useVideoStore((s) => s.openCount);
   const file = load.kind === "empty" ? null : load.file;
 
   useEffect(() => setEntry({ intent: intent ?? null, container: container ?? null }), [intent, container, setEntry]);
 
-  // On mount, and again for each new file (opening one starts on Trim), pick the page's tool.
+  // On mount, and again for each file opened (opening one starts on Trim), pick the page's tool.
+  // Not on `load.file`: moving or removing clip 1 of a merge changes it without opening a file.
   useEffect(() => {
     const tool = TOOLS.find((t) => t.id === initialTool);
     if (tool) setTool(tool.id);
-  }, [initialTool, file, setTool]);
+  }, [initialTool, openCount, setTool]);
 
   // Phones: from the first state past the dropzone the editor fills the screen (New video undoes it).
   useFullScreenEditor(file !== null);
@@ -135,6 +139,7 @@ function EditorShell() {
   const covered = exportOpen || frameOpen;
   const [headerH, setHeaderH] = useState<number | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
+  const { clips, active, activeClip } = useClips();
 
   // Fill exactly the viewport below the site header, whatever height it has: 0 on phones, where it is
   // hidden while a file is open. Measured before paint, so the first frame has the right height.
@@ -195,28 +200,34 @@ function EditorShell() {
         aria-label="Preview"
         className="flex min-h-[min(32dvh,calc(100%_-_20rem))] min-w-0 flex-1 flex-col bg-black/30 lg:col-start-2 lg:row-start-2 lg:min-h-0"
       >
-        {cropping ? (
-          <CropEditor info={load.info} previewUrl={load.previewUrl} suspended={covered} />
+        {activeClip?.status !== "ready" || !activeClip.info ? (
+          activeClip && <ClipNotice clip={activeClip} index={active} className="flex-1 text-sm" />
+        ) : cropping ? (
+          <CropEditor info={activeClip.info} previewUrl={activeClip.proxyUrl} suspended={covered} />
         ) : (
           <PreviewPlayer
-            file={load.file}
-            info={load.info}
-            previewUrl={load.previewUrl}
-            proxy={load.proxy}
+            file={activeClip.file}
+            info={activeClip.info}
+            previewUrl={activeClip.proxyUrl}
+            proxy={activeClip.proxy}
             suspended={covered}
           />
         )}
       </section>
 
-      {/* Phones: a sheet other than Trim takes the clip strip's place (hidden, so its thumbnails stay). */}
+      {/*
+        Phones: a sheet other than Trim takes the clip strip's place (hidden, so its thumbnails stay).
+        With more clips, the strip and its hint sit above the track: taller on phones, the same on desktop.
+      */}
       <section
         aria-label="Timeline"
         className={cn(
-          "flex h-[88px] shrink-0 flex-col justify-center border-t border-border bg-card/40 px-3 lg:col-span-3 lg:row-start-3 lg:h-[104px]",
+          "flex shrink-0 flex-col justify-center border-t border-border bg-card/40 px-3 lg:col-span-3 lg:row-start-3 lg:h-[104px] lg:py-0",
+          clips.length > 1 ? "py-1.5" : "h-[88px]",
           phoneSheet && tool !== "trim" && "max-lg:hidden"
         )}
       >
-        <Timeline file={load.file} info={load.info} />
+        <Timeline />
         <MergeHint />
       </section>
 

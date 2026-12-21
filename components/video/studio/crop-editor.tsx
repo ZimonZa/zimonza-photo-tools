@@ -6,16 +6,20 @@ import "react-easy-crop/react-easy-crop.css";
 import { chipForCrop, cropFromCropper, cropperStartArea, exactZoom, sameCrop } from "@/lib/video/crop-view";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import type { Orientation } from "@/lib/video/frame";
-import { useVideoStore } from "@/store/useVideoStore";
+import { activeClipOf, useVideoStore } from "@/store/useVideoStore";
 import { MAX_CROP_ZOOM, MIN_CROP_ZOOM, chipAspect, turnedPicture, useCropView } from "./use-crop-view";
 import { useElementSize } from "./use-element-size";
 
+/** The active clip's crop (clip 1's is the recipe's own). */
+const activeCrop = () => activeClipOf(useVideoStore.getState())?.crop ?? null;
+
 /**
- * The Crop tool's centre view: react-easy-crop playing the clip (or its proxy), turned like the
- * recipe. The person moves and zooms the picture under a box of the chosen ratio; at the end of
- * each drag or zoom the box becomes the recipe's crop, scaled to the clip's display size per axis
- * and mirrored for the flips (the cropper shows the picture unflipped). Opening it again starts
- * from the current crop. Covered by the export view (`suspended`), its video stops looping.
+ * The Crop tool's centre view: react-easy-crop playing the active clip (or its proxy), turned like
+ * the recipe. The person moves and zooms the picture under a box of the chosen ratio; at the end of
+ * each drag or zoom the box becomes that clip's crop, scaled to the clip's display size per axis
+ * and mirrored for the flips (the cropper shows the picture unflipped). Opening it again, or on
+ * another clip, starts from that clip's crop. Covered by the export view (`suspended`), its video
+ * stops looping.
  */
 export function CropEditor({
   info,
@@ -40,7 +44,7 @@ export function CropEditor({
   // Start from the current crop: its chip (or Free with its own shape), zoom from the cropper,
   // with room to zoom in as far as a small crop needs.
   useLayoutEffect(() => {
-    const crop = useVideoStore.getState().recipe.crop;
+    const crop = activeCrop();
     const chip = chipForCrop(crop);
     const shape = crop ? crop.width / crop.height : picture.width / picture.height;
     const maxZoom = Math.max(MAX_CROP_ZOOM, crop ? exactZoom(crop, picture) : 1);
@@ -109,12 +113,12 @@ function CropSurface({
   maxZoom: number;
   suspended: boolean;
 }) {
-  const updateRecipe = useVideoStore((s) => s.updateRecipe);
+  const setCrop = useVideoStore((s) => s.setCrop);
   const [position, setPosition] = useState<Point>({ x: 0, y: 0 });
   const videoRef = useRef<RefObject<HTMLVideoElement> | null>(null);
   const lastArea = useRef<Area | null>(null);
   // Read once when the video loads: the crop this view opened with.
-  const [start] = useState(() => cropperStartArea(useVideoStore.getState().recipe.crop, info, orientation));
+  const [start] = useState(() => cropperStartArea(activeCrop(), info, orientation));
 
   // The cropper's video always loops (muted); it rests while the export view covers it.
   useEffect(() => {
@@ -135,8 +139,8 @@ function CropSurface({
       orientation,
       useCropView.getState().aspect
     );
-    if (sameCrop(crop, useVideoStore.getState().recipe.crop)) return;
-    updateRecipe({ crop });
+    if (sameCrop(crop, activeCrop())) return;
+    setCrop(crop);
   };
 
   return (

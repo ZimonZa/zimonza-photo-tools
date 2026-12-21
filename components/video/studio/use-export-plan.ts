@@ -6,7 +6,7 @@ import { InvalidEditError, ReverseTooLongError, TargetTooSmallError } from "@/li
 import { describeExportError } from "@/lib/video/messages";
 import { planOutput } from "@/lib/video/plan-output";
 import type { EditRecipe } from "@/lib/video/recipe";
-import { useVideoStore } from "@/store/useVideoStore";
+import { planInputsOf, useVideoStore } from "@/store/useVideoStore";
 
 /**
  * What the current settings would export, or why they can't produce a file. `targetTooSmall`: the
@@ -20,20 +20,23 @@ export type ExportPlanState =
 export type PlanAdjust = (recipe: EditRecipe, info: VideoInfo) => EditRecipe;
 
 /**
- * Plan the export for the open clip and current settings; null before a clip is ready. A size typed
- * in the Size panel that can't be used counts as a failure, like a planning error. `adjust` plans
- * what a GIF or an MP3 exports instead of the video.
+ * Plan the export for every clip and the current settings; null before clip 1 is ready. A size typed
+ * in the Size panel that can't be used counts as a failure, like a planning error, and so does a
+ * clip still being read or unreadable. `adjust` plans what a GIF or an MP3 exports instead of the video.
  */
 export function useExportPlan(adjust?: PlanAdjust): ExportPlanState | null {
   const load = useVideoStore((s) => s.load);
   const recipe = useVideoStore((s) => s.recipe);
+  const clips = useVideoStore((s) => s.clips);
   const sizeDraftError = useVideoStore((s) => s.sizeDraftError);
   return useMemo(() => {
-    if (load.kind !== "ready") return null;
+    const inputs = planInputsOf({ load, recipe, clips });
+    if (!inputs) return null;
     if (sizeDraftError) return { ok: false, message: sizeDraftError };
+    if (!inputs.ready) return { ok: false, message: inputs.message };
     try {
-      const full: EditRecipe = { ...recipe, file: load.file };
-      const { plan, estimatedBytes, durationSec } = planOutput(load.info, adjust ? adjust(full, load.info) : full);
+      const planned = adjust ? adjust(inputs.recipe, inputs.info) : inputs.recipe;
+      const { plan, estimatedBytes, durationSec } = planOutput(inputs.info, planned, inputs.moreInfos);
       return { ok: true, width: plan.width, height: plan.height, steppedDown: plan.steppedDown, estimatedBytes, durationSec };
     } catch (e) {
       // An edit out of range (reverse too long, fades longer than the video): the planner's own words are for the user.
@@ -46,5 +49,5 @@ export function useExportPlan(adjust?: PlanAdjust): ExportPlanState | null {
         ...(e instanceof TargetTooSmallError ? { targetTooSmall: true as const } : {}),
       };
     }
-  }, [load, recipe, sizeDraftError, adjust]);
+  }, [load, recipe, clips, sizeDraftError, adjust]);
 }
