@@ -6,7 +6,8 @@ import { Film } from "lucide-react";
 import { useVideoStore } from "@/store/useVideoStore";
 import { cn } from "@/lib/utils";
 
-const ACCEPT = { "video/*": [".mov", ".mkv", ".avi", ".wmv", ".flv", ".3gp", ".m4v"] };
+/** The video types (and extensions browsers may not type) the editor takes. */
+export const VIDEO_ACCEPT = { "video/*": [".mov", ".mkv", ".avi", ".wmv", ".flv", ".3gp", ".m4v"] };
 
 /** Why a drop was turned away, in the dropzone's own words. */
 function rejectionMessage(rejections: FileRejection[]): string {
@@ -30,7 +31,7 @@ export function VideoDropzone() {
     },
     [openFile]
   );
-  const { getRootProps, getInputProps, isDragActive } = useDropzone({ onDrop, accept: ACCEPT, multiple: false });
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({ onDrop, accept: VIDEO_ACCEPT, multiple: false });
 
   return (
     <div

@@ -9,7 +9,7 @@ import type { VideoInfo } from "@/lib/video/engines/types";
 import { resolveFrame, type CropRect, type FitMode, type FrameEdits, type OutputFrame } from "@/lib/video/frame";
 import { capLongSide, displaySize, type Size } from "@/lib/video/geometry";
 import { planOutput } from "@/lib/video/plan-output";
-import { normalizeTrim, type EditRecipe, type TrimRange } from "@/lib/video/recipe";
+import { clipsOf, normalizeTrim, withClips, type EditRecipe, type TrimRange } from "@/lib/video/recipe";
 import { clipToOutputTime, outputLength } from "@/lib/video/timeline";
 
 type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -65,6 +65,29 @@ export function previewFrame(info: VideoInfo, recipe: EditRecipe): PreviewFrame 
     }
     return { out: displaySize(display, recipe.rotate), edits: { ...orientation, crop: null, fit: null }, trim };
   }
+}
+
+/**
+ * The frame clip `index` of a merge previews in. With every clip's details (`infos`, in play order;
+ * null while a clip is still being read): the merged export's frame size and the clip's own crop, fit
+ * and trim, as the engines use them. Otherwise, or when the merge can't be planned, the clip on its
+ * own (`previewFrame`). Throws when the clip's own details are missing.
+ */
+export function previewClipFrame(recipe: EditRecipe, infos: readonly (VideoInfo | null)[], index: number): PreviewFrame {
+  const own = infos[index];
+  if (!own) throw new Error("The clip's details are needed to preview it.");
+  const known = infos.filter((i): i is VideoInfo => i !== null);
+  if (known.length === infos.length) {
+    try {
+      const { plan, clipFrames, clipTrims } = planOutput(known[0], recipe, known.slice(1));
+      const { crop, fit } = clipFrames[index];
+      const edits = { rotate: recipe.rotate, flipH: recipe.flipH, flipV: recipe.flipV, crop, fit };
+      return { out: { width: plan.width, height: plan.height }, edits, trim: clipTrims[index] };
+    } catch {
+      // The merge can't be planned yet (a target too small, a trim too short): preview the clip on its own.
+    }
+  }
+  return previewFrame(own, withClips(recipe, [clipsOf(recipe)[index]]));
 }
 
 /** The oriented, cropped picture, redrawn each frame into one reused canvas. */
@@ -179,12 +202,20 @@ export type FadeTiming = Pick<EditRecipe, "trim" | "speed" | "reverse" | "loop" 
 
 /**
  * The fade's gain (0..1) for the frame at `clipTime`, at the output time it plays in the result
- * (the first play of a loop), with the engines' `fadeGain`. Pass the trim that plays.
+ * (the first play of a loop), with the engines' `fadeGain`. Pass the trim that plays. In a merge,
+ * `placement` (`clipPlacement`) puts the clip after the ones that play before it and gives the
+ * whole result's length.
  */
-export function previewFadeGain(timing: FadeTiming, clipDurationSec: number, clipTime: number): number {
+export function previewFadeGain(
+  timing: FadeTiming,
+  clipDurationSec: number,
+  clipTime: number,
+  placement?: { offsetSec: number; totalSec: number }
+): number {
   if (timing.fadeInSec <= 0 && timing.fadeOutSec <= 0) return 1;
-  const at = clipToOutputTime(timing, clipDurationSec, clipTime);
-  return fadeGain(at, outputLength(timing, clipDurationSec), timing.fadeInSec, timing.fadeOutSec);
+  const at = (placement?.offsetSec ?? 0) + clipToOutputTime(timing, clipDurationSec, clipTime);
+  const total = placement?.totalSec ?? outputLength(timing, clipDurationSec);
+  return fadeGain(at, total, timing.fadeInSec, timing.fadeOutSec);
 }
 
 /**

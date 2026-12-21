@@ -16,7 +16,9 @@ import { MIN_SIDE } from "@/lib/video/frame";
 import type { Size } from "@/lib/video/geometry";
 import { cn } from "@/lib/utils";
 import { useVideoStore } from "@/store/useVideoStore";
+import { ActiveClipLine, ClipNotice } from "../clip-strip";
 import { MIN_CROP_ZOOM, chipAspect, turnedPicture, useCropView } from "../use-crop-view";
+import { useClips } from "../use-clips";
 
 /**
  * Free: the crop's width × height in px of the turned picture. The fields show the current crop's
@@ -76,25 +78,27 @@ function FreeSize({ picture, current, onSet }: { picture: Size; current: Size; o
 }
 
 /**
- * Ratio chips (Free, 1:1, 4:5, 9:16, 16:9, 4:3), zoom, Free's width × height and Reset crop. The
- * crop box itself is in the centre (`CropEditor`). Without a playable preview there is no box, so
- * a ratio or a Free size crops the middle.
+ * Ratio chips (Free, 1:1, 4:5, 9:16, 16:9, 4:3), zoom, Free's width × height and Reset crop, for the
+ * active clip (each clip of a merge has its own crop). The crop box itself is in the centre
+ * (`CropEditor`). Without a playable preview there is no box, so a ratio or a Free size crops the
+ * middle.
  */
 export function CropPanel() {
-  const load = useVideoStore((s) => s.load);
-  const crop = useVideoStore((s) => s.recipe.crop);
+  const { active, activeClip } = useClips();
   const rotate = useVideoStore((s) => s.recipe.rotate);
-  const updateRecipe = useVideoStore((s) => s.updateRecipe);
+  const setCrop = useVideoStore((s) => s.setCrop);
   const chip = useCropView((s) => s.chip);
   const zoom = useCropView((s) => s.zoom);
   const maxZoom = useCropView((s) => s.maxZoom);
-  if (load.kind !== "ready") return null;
-  const picture = turnedPicture(load.info, rotate);
-  const hasBox = load.previewUrl !== null;
+  if (!activeClip) return null;
+  if (activeClip.status !== "ready" || !activeClip.info) return <ClipNotice clip={activeClip} index={active} className="py-6 text-sm" />;
+  const crop = activeClip.crop;
+  const picture = turnedPicture(activeClip.info, rotate);
+  const hasBox = activeClip.proxyUrl !== null;
   const current: Size = crop ? { width: crop.width, height: crop.height } : picture;
 
   const applyCentred = (next: ReturnType<typeof centredCrop>) => {
-    if (!sameCrop(next, crop)) updateRecipe({ crop: next });
+    if (!sameCrop(next, crop)) setCrop(next);
   };
   const pick = (id: CropAspectId) => {
     // Free starts from the current crop's shape (or the whole picture); a ratio from its own.
@@ -108,11 +112,12 @@ export function CropPanel() {
   };
   const reset = () => {
     useCropView.getState().reset(picture.width / picture.height);
-    if (crop) updateRecipe({ crop: null });
+    if (crop) setCrop(null);
   };
 
   return (
     <div className="space-y-5">
+      <ActiveClipLine />
       <FieldGroup title="Ratio">
         <div className="grid grid-cols-3 gap-2">
           {CROP_ASPECTS.map((a) => (

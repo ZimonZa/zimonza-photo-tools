@@ -84,7 +84,7 @@ describe("without playback (the browser can't play the file and no proxy could b
       load: { kind: "ready", file, info, previewUrl: null, proxy: false },
       recipe: { ...s.recipe, trim: null },
     }));
-    await render(createElement(Timeline, { file, info }));
+    await render(createElement(Timeline));
     const track = host.querySelector('[data-testid="timeline-track"]') as HTMLElement;
     expect(track.textContent).toContain("No thumbnails for this video");
     expect(track.querySelector("svg")).not.toBeNull();

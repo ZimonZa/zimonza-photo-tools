@@ -10,14 +10,16 @@ import {
   drawOverlayAndFade,
   drawPreviewFrame,
   previewCanvasSize,
+  previewClipFrame,
   previewFadeGain,
   previewFrame,
   type PreviewFrame,
 } from "@/lib/video/preview-render";
 import { MB } from "@/lib/video/recipe";
-import { formatTime } from "@/lib/video/timeline";
+import { clipPlacement, formatTime } from "@/lib/video/timeline";
 import { useVideoStore } from "@/store/useVideoStore";
 import { QualitySwitch } from "./quality-switch";
+import { useClips } from "./use-clips";
 import { useElementSize } from "./use-element-size";
 
 const MODES = [
@@ -66,6 +68,7 @@ function NoPlayback() {
 }
 
 export interface PreviewPlayerProps {
+  /** The clip it plays: the active one of a merge. */
   file: File;
   info: VideoInfo;
   /** Null when the browser can't play the file and no proxy could be made. */
@@ -86,7 +89,8 @@ export interface PreviewPlayerProps {
  * frame's output time; reverse shows only in the export and the compressed sample. With Preview
  * quality on, Original | Compressed switches to the store's 3-second compressed sample. The store's
  * playhead is only set on pause, on a loop back to the start, and after a seek, never per frame
- * (each set restarts the sample).
+ * (each set restarts the sample). In a merge it plays the active clip with its own trim and crop,
+ * in the merged video's frame, with the fades where that clip sits in the result.
  */
 export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false }: PreviewPlayerProps) {
   const recipe = useVideoStore((s) => s.recipe);
@@ -95,8 +99,29 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
   const setPlayhead = useVideoStore((s) => s.setPlayhead);
   const reportTime = useVideoStore((s) => s.reportTime);
   const setPreviewMode = useVideoStore((s) => s.setPreviewMode);
+  const { clips, active } = useClips();
 
-  const frame = useMemo(() => previewFrame(info, { ...recipe, file }), [info, recipe, file]);
+  const merge = clips.length > 1 && clips[active]?.info === info;
+  const frame = useMemo(
+    () =>
+      merge
+        ? previewClipFrame({ ...recipe, file: clips[0].file }, clips.map((c) => c.info), active)
+        : previewFrame(info, { ...recipe, file }),
+    [merge, clips, active, info, recipe, file]
+  );
+  /** Where the clip plays in the merged result, for the fades; undefined for a single clip. */
+  const placement = useMemo(
+    () =>
+      merge
+        ? clipPlacement(
+            clips.map((c) => ({ trim: c.trim, durationSec: c.info?.durationSec ?? 0 })),
+            recipe,
+            active
+          )
+        : undefined,
+    [merge, clips, active, recipe]
+  );
+  const placementRef = useRef(placement);
   const canvasSize = previewCanvasSize(frame.out);
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -137,16 +162,18 @@ export function PreviewPlayer({ file, info, previewUrl, proxy, suspended = false
     });
     // The fade at the output time this frame plays (the first play of a loop), over everything.
     const clipTime = video.currentTime - offsetRef.current;
-    drawOverlayAndFade(ctx, overlayRef.current, previewFadeGain({ ...recipeRef.current, trim }, info.durationSec, clipTime), out);
+    const gain = previewFadeGain({ ...recipeRef.current, trim }, info.durationSec, clipTime, placementRef.current);
+    drawOverlayAndFade(ctx, overlayRef.current, gain, out);
   }, [info.width, info.height, info.durationSec]);
 
   // New edits or a new canvas size: redraw now, also while paused.
   useEffect(() => {
     frameRef.current = frame;
     recipeRef.current = recipe;
+    placementRef.current = placement;
     overlayRef.current = overlay;
     draw();
-  }, [frame, recipe, overlay, canvasSize.width, canvasSize.height, draw]);
+  }, [frame, recipe, placement, overlay, canvasSize.width, canvasSize.height, draw]);
 
   // Draw the overlay again only when its settings or the output size change, never per frame.
   const { text, watermark } = recipe;
