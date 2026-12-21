@@ -1,13 +1,23 @@
 import { statSync } from "node:fs";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { exportDialog, gotoStudio, isPhone, openClip, openExport, openTool, presetPicker, tapOrClick } from "./fixtures";
+import {
+  expectPhoneDialog,
+  exportDialog,
+  gotoStudio,
+  isPhone,
+  openClip,
+  openExport,
+  openTool,
+  presetPicker,
+  tapOrClick,
+} from "./fixtures";
 
 /** Long enough for the slowest output here (a split of three parts). */
 const DONE_TIMEOUT = 150_000;
 
 test.beforeEach(async ({ page }) => gotoStudio(page));
 
-test("split Custom 5 s: a 12 s clip comes out as 3 parts, each downloadable, and Download all (ZIP) saves a ZIP", async ({ page }) => {
+test("split Custom 5 s: a 12 s clip comes out as 3 parts, each downloadable, and Download all (ZIP) saves a ZIP", async ({ page }, info) => {
   await openClip(page, { seconds: 12, width: 640, height: 360 });
   const dialog = await openExport(page);
   await dialog.getByRole("button", { name: "Custom", exact: true }).click();
@@ -18,6 +28,7 @@ test("split Custom 5 s: a 12 s clip comes out as 3 parts, each downloadable, and
   const parts = dialog.getByRole("list", { name: "Parts" }).getByRole("listitem");
   await expect(parts).toHaveCount(3, { timeout: DONE_TIMEOUT });
   for (let n = 1; n <= 3; n++) await expect(parts.nth(n - 1)).toContainText(`test-clip-zimonza-part${n}.mp4`);
+  if (isPhone(info)) await expectPhoneDialog(page, dialog);
 
   const [part] = await Promise.all([page.waitForEvent("download"), dialog.getByRole("link", { name: "Download part 2" }).click()]);
   expect(part.suggestedFilename()).toBe("test-clip-zimonza-part2.mp4");
@@ -82,6 +93,7 @@ test.describe("Save frame", () => {
     const dialog = await saveFrame(page, info);
     await expect(dialog.getByRole("button", { name: "JPG", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(dialog).toContainText("640×360");
+    if (isPhone(info)) await expectPhoneDialog(page, dialog);
     const [jpg] = await Promise.all([page.waitForEvent("download"), tapOrClick(dialog.getByRole("link", { name: "Download" }), info)]);
     expect(jpg.suggestedFilename()).toBe("test-clip-zimonza-frame.jpg");
     expect(statSync(await jpg.path()).size).toBeGreaterThan(0);

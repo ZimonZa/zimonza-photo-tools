@@ -182,6 +182,19 @@ export async function tapOrClick(loc: Locator, info: TestInfo): Promise<void> {
   else await loc.click();
 }
 
+/** Phones: `dialog` fills the 390×844 screen and every visible button and link in it is at least 44×44 px. */
+export async function expectPhoneDialog(page: Page, dialog: Locator): Promise<void> {
+  const viewport = page.viewportSize()!;
+  const frame = (await dialog.boundingBox())!;
+  expect([frame.x, frame.y, frame.width, frame.height]).toEqual([0, 0, viewport.width, viewport.height]);
+  for (const target of await dialog.locator("button:visible, a[href]:visible").all()) {
+    const b = (await target.boundingBox())!;
+    const name = (await target.getAttribute("aria-label")) ?? (await target.textContent());
+    expect(b.width, `${name} width`).toBeGreaterThanOrEqual(44);
+    expect(b.height, `${name} height`).toBeGreaterThanOrEqual(44);
+  }
+}
+
 export const exportDialog = (page: Page) => page.getByRole("dialog", { name: "Export" });
 
 /** Open the export view from the top bar's Export button and wait for it. */
