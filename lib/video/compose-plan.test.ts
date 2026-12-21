@@ -4,6 +4,7 @@ import {
   OUTPUT_FPS,
   atempoChain,
   buildSegments,
+  clampToClipFrames,
   fadeGain,
   needsResample,
   outputFrameTimes,
@@ -241,5 +242,41 @@ describe("sourceFrameAt: the frame the composer shows at an output time", () => 
     // Reverse alone (speed 1) is re-timed too.
     const [rev] = buildSegments([{ start: 0, end: 4 }], 1, true, 1);
     expect(sourceFrameAt([rev], 1.01).outSec).toBeCloseTo(1, 9);
+  });
+});
+
+describe("clampToClipFrames: a time kept on a frame of one clip", () => {
+  const ranges = [
+    { start: 0, end: 10.01 },
+    { start: 5, end: 25 },
+  ];
+
+  test("each clip's own edges, at any speed, reversed or looped, show that clip", () => {
+    for (const speed of [1, 1.5, 2]) {
+      for (const reverse of [false, true]) {
+        for (const loop of [1, 2]) {
+          const segs = buildSegments(ranges, speed, reverse, loop);
+          for (const clip of [0, 1]) {
+            const own = segs.find((s) => s.clip === clip)!;
+            for (const t of [own.outStart, own.outEnd]) {
+              const kept = clampToClipFrames(segs, clip, t);
+              const label = `speed ${speed}, reverse ${reverse}, loop ${loop}, clip ${clip + 1} at ${t}`;
+              expect(sourceFrameAt(segs, kept).clip, label).toBe(clip);
+              expect(Math.abs(kept - t), label).toBeLessThanOrEqual(1 / OUTPUT_FPS + 1e-6);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test("a time inside the clip is kept; a sliver with no frame, or a missing clip, keeps it too", () => {
+    const segs = buildSegments(ranges, 1.5, false, 1);
+    expect(clampToClipFrames(segs, 1, 10)).toBe(10);
+    expect(clampToClipFrames(segs, 0, 3.3)).toBe(3.3);
+    expect(clampToClipFrames(segs, 2, 3.3)).toBe(3.3);
+    // 0.01 s at 2× lasts 5 ms: no grid frame is its own.
+    const sliver = buildSegments([{ start: 0, end: 1.01 }, { start: 0, end: 0.01 }, { start: 0, end: 1 }], 2, false, 1);
+    expect(clampToClipFrames(sliver, 1, 0.5)).toBe(0.5);
   });
 });

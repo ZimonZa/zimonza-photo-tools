@@ -9,6 +9,7 @@ import { outputStem } from "@/lib/video/outputs/common";
 import type { FrameFormat, GrabFrameOptions } from "@/lib/video/outputs/frame";
 import { exportGif, GIF_OPTIONS, type GifOptions, type GifResult } from "@/lib/video/outputs/gif";
 import { exportMp3, MP3_BITRATES, type Mp3Options } from "@/lib/video/outputs/mp3";
+import { outputTimeInClip } from "@/lib/video/outputs/time-map";
 import { applyPreset, PLATFORM_LIMITS, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
 import {
   BASE_RECIPE,
@@ -631,6 +632,21 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
     };
 
     /**
+     * Save frame's output time for the active clip's frame at `clipTime`, kept on a frame of that clip in
+     * its first play: at the clip's edge, `outputTimeAt` can fall on the next clip's first frame (or the
+     * next play's), or on the previous clip's last frame of the 30 fps grid.
+     */
+    const frameTimeAt = (inputs: Extract<PlanInputs, { ready: true }>, clipTime: number): number | null => {
+      const atSec = outputTimeAt(inputs.recipe, clipTime);
+      if (atSec === null) return null;
+      try {
+        return outputTimeInClip(inputs.recipe, [inputs.info, ...inputs.moreInfos], get().activeClip, atSec);
+      } catch {
+        return atSec; // An edit the export can't make: the grab itself fails with the export's message.
+      }
+    };
+
+    /**
      * Where the sample starts: a timeline recipe's sample is placed in output time (where the
      * playhead's frame, in the active clip, plays in the result), a plain recipe's in clip time.
      */
@@ -1139,9 +1155,9 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
 
       openFrame() {
         // Every clip must be read: the frame is the merged video's, at the active clip's playhead.
-        const recipe = fullRecipe();
-        const atSec = recipe && outputTimeAt(recipe, get().currentTime);
-        if (!recipe || atSec === null || busy() || get().frame) return;
+        const inputs = planInputsOf(get());
+        const atSec = inputs?.ready ? frameTimeAt(inputs, get().currentTime) : null;
+        if (atSec === null || busy() || get().frame) return;
         set({ frame: { atSec, format: "jpeg", job: startingState(deps.now()) } });
         void grabFrame();
       },

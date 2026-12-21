@@ -82,6 +82,21 @@ export function outputFrameTimes(seg: Segment, fps = OUTPUT_FPS): number[] {
   return times;
 }
 
+const GRID_EPS = 1e-6;
+
+/** The first grid step (k of k / fps) a re-timed segment shows: the same steps `outputFrameTimes` gives it. */
+function firstGridStep(seg: Segment, fps: number): number {
+  return Math.ceil(seg.outStart * fps - GRID_EPS);
+}
+
+/** The last grid step a re-timed segment shows; under `firstGridStep` when it shows none. */
+function lastGridStep(seg: Segment, fps: number): number {
+  let k = Math.ceil((seg.outEnd - GRID_EPS) * fps) - 1;
+  while ((k + 1) / fps < seg.outEnd - GRID_EPS) k++;
+  while (k >= 0 && !(k / fps < seg.outEnd - GRID_EPS)) k--;
+  return k;
+}
+
 /** The frame the composer shows at an output time (see `sourceFrameAt`). */
 export interface SourceFrame {
   /** The clip shown, in merge order (0 = clip 1). */
@@ -119,14 +134,8 @@ export function sourceFrameAt(segments: readonly Segment[], t: number, fps = OUT
     return { clip: seg.clip, sec: inside(seg, at), outSec: at };
   }
 
-  // The same grid steps `outputFrameTimes` gives each segment.
-  const firstStep = (s: Segment) => Math.ceil(s.outStart * fps - EPS);
-  const lastStep = (s: Segment) => {
-    let k = Math.ceil((s.outEnd - EPS) * fps) - 1;
-    while ((k + 1) / fps < s.outEnd - EPS) k++;
-    while (k >= 0 && !(k / fps < s.outEnd - EPS)) k--;
-    return k;
-  };
+  const firstStep = (s: Segment) => firstGridStep(s, fps);
+  const lastStep = (s: Segment) => lastGridStep(s, fps);
   const owns = (s: Segment, k: number) => firstStep(s) <= k && k / fps < s.outEnd - EPS;
   const painted = segments.filter((s) => firstStep(s) <= lastStep(s));
   if (painted.length === 0) return { clip: segments[0].clip, sec: inside(segments[0], 0), outSec: 0 };
@@ -137,6 +146,21 @@ export function sourceFrameAt(segments: readonly Segment[], t: number, fps = OUT
   const seg = painted.find((s) => owns(s, k)) ?? segments.find((s) => k / fps < s.outEnd) ?? last;
   const outSec = k / fps;
   return { clip: seg.clip, sec: inside(seg, outSec), outSec };
+}
+
+/**
+ * `t` moved, if need be, onto a frame that `sourceFrameAt` shows from `clip` in its first play: from
+ * that segment's first frame to its last. A re-timed output's frames are the segment's own grid steps;
+ * at speed 1 it is the segment's span, short of its end (where the next segment starts). Inside, `t` is
+ * kept. A clip that shows no frame (a sliver under one grid step), or isn't in the timeline, keeps `t`.
+ */
+export function clampToClipFrames(segments: readonly Segment[], clip: number, t: number, fps = OUTPUT_FPS): number {
+  const seg = segments.find((s) => s.clip === clip);
+  if (!seg) return t;
+  const [first, last] = needsResample(seg)
+    ? [firstGridStep(seg, fps) / fps, lastGridStep(seg, fps) / fps]
+    : [seg.outStart, seg.outEnd - GRID_EPS];
+  return first <= last ? Math.min(Math.max(t, first), last) : t;
 }
 
 /**

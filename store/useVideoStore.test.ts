@@ -7,6 +7,7 @@ import { describeExportError } from "@/lib/video/messages";
 import { GIF_OPTIONS, type GifOptions, type GifResult } from "@/lib/video/outputs/gif";
 import type { FrameFormat, GrabFrameOptions } from "@/lib/video/outputs/frame";
 import { MP3_BITRATES, type Mp3Options } from "@/lib/video/outputs/mp3";
+import { outputToClipTime } from "@/lib/video/outputs/time-map";
 import { PLATFORM_LIMITS } from "@/lib/video/presets";
 import { planOutput } from "@/lib/video/plan-output";
 import { EDIT_LIMITS, MB, type EditRecipe } from "@/lib/video/recipe";
@@ -1795,6 +1796,46 @@ describe("clips", () => {
     store.getState().updateRecipe({ speed: 2 });
     store.getState().openFrame();
     expect(store.getState().frame?.atSec).toBe(15);
+  });
+
+  test.each([
+    { speed: 1, reverse: false, loop: 1 },
+    { speed: 1.5, reverse: false, loop: 1 },
+    { speed: 2, reverse: false, loop: 1 },
+    { speed: 1, reverse: true, loop: 1 },
+    { speed: 1.5, reverse: true, loop: 1 },
+    { speed: 2, reverse: true, loop: 1 },
+    { speed: 1, reverse: false, loop: 2 },
+    { speed: 1.5, reverse: true, loop: 2 },
+  ])("Save frame at either edge of a clip grabs that clip's own frame (speed $speed, reverse $reverse, loop $loop)", async (edit) => {
+    const { store, deps } = await merged(["b.mp4"]);
+    // Clip 1 ends off the 30 fps grid, so the cut between the clips falls between two output frames.
+    const trims = [
+      { start: 0, end: 10.01 },
+      { start: 5, end: 25 },
+    ];
+    store.getState().setTrim(trims[0]);
+    store.getState().selectClip(1);
+    store.getState().setTrim(trims[1]);
+    store.getState().updateRecipe(edit);
+    const infos = [INFO, INFOS["b.mp4"]];
+
+    for (const clip of [0, 1]) {
+      for (const edge of [trims[clip].start, trims[clip].end]) {
+        store.getState().selectClip(clip);
+        store.getState().seek(edge);
+        store.getState().openFrame();
+        const asked = store.getState().frame?.atSec;
+        expect(asked, `clip ${clip + 1} at ${edge}`).toBeTypeOf("number");
+        const recipe = vi.mocked(deps.grabFrame).mock.lastCall![0];
+        const shown = outputToClipTime(recipe, infos, asked!);
+        expect(shown.clip, `clip ${clip + 1} at ${edge}`).toBe(clip);
+        // The frame next to the playhead, in the first play.
+        expect(Math.abs(shown.sec - edge), `clip ${clip + 1} at ${edge}`).toBeLessThanOrEqual(edit.speed / 30 + 1e-3);
+        expect(asked!, `clip ${clip + 1} at ${edge}`).toBeLessThan(shown.totalSec / edit.loop);
+        store.getState().closeFrame();
+      }
+    }
   });
 
   test("Save frame waits until every clip has been read", async () => {

@@ -86,7 +86,7 @@ describe("SaveFrameButton", () => {
     expect(openFrame).toHaveBeenCalledTimes(1);
   });
 
-  test("it waits while a clip of a merge is still being read", async () => {
+  test("it waits, and says why, while a clip of a merge is still being read or can't be read", async () => {
     const reading: ClipState = {
       id: 2,
       file: new File([new Uint8Array(10)], "b.mp4", { type: "video/mp4" }),
@@ -99,6 +99,18 @@ describe("SaveFrameButton", () => {
     setup(null, { kind: "idle" }, [reading]);
     await render(createElement(SaveFrameButton));
     expect(button("Save frame")!.disabled).toBe(true);
+    expect(button("Save frame")!.title).toBe("Reading clip 2…");
+
+    act(() => useVideoStore.setState({ clips: [{ ...reading, status: "error", error: "Unsupported" }] }));
+    expect(button("Save frame")!.disabled).toBe(true);
+    expect(button("Save frame")!.title).toBe("Clip 2 can't be read. Remove it to export.");
+  });
+
+  test("ready, its title is its name", async () => {
+    setup(null);
+    await render(createElement(SaveFrameButton));
+    expect(button("Save frame")!.disabled).toBe(false);
+    expect(button("Save frame")!.title).toBe("Save frame");
   });
 
   test("it waits while an export runs", async () => {

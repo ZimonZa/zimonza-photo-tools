@@ -18,18 +18,23 @@ const FORMATS: { value: FrameFormat; label: string }[] = [
 
 /**
  * "Save frame" (lucide `ImageDown`): opens the Save frame dialog on the frame under the playhead.
- * Waits while an export runs or a clip is still being read. `className` places it; `labelClassName`
- * can hide its words visually.
+ * Waits while an export runs or a clip is still being read; a clip being read, or unreadable, is its
+ * title then, like the Export button's. `className` places it; `labelClassName` can hide its words visually.
  */
 export function SaveFrameButton({ className, labelClassName }: { className?: string; labelClassName?: string }) {
   const openFrame = useVideoStore((s) => s.openFrame);
-  const waiting = useVideoStore((s) => s.exportState.kind === "running" || planInputsOf(s)?.ready !== true);
+  const exporting = useVideoStore((s) => s.exportState.kind === "running");
+  // Null once every clip is read; else why not ("" before a video is open). A string, so it re-renders only on a change.
+  const unread = useVideoStore((s) => {
+    const inputs = planInputsOf(s);
+    return inputs?.ready ? null : (inputs?.message ?? "");
+  });
   return (
     <button
       type="button"
       onClick={openFrame}
-      disabled={waiting}
-      title="Save frame"
+      disabled={exporting || unread !== null}
+      title={unread || "Save frame"}
       className={cn(
         "inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border px-3 text-sm hover:bg-muted disabled:opacity-50 lg:min-h-9",
         className

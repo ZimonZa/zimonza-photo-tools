@@ -1,5 +1,5 @@
 /** Output time → clip time: which clip, and which moment of it, the exported video shows at an output time. */
-import { buildSegments, sourceFrameAt } from "@/lib/video/compose-plan";
+import { buildSegments, clampToClipFrames, sourceFrameAt, type Segment } from "@/lib/video/compose-plan";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { planOutput } from "@/lib/video/plan-output";
 import type { EditRecipe } from "@/lib/video/recipe";
@@ -15,6 +15,17 @@ export interface ClipTime {
   totalSec: number;
 }
 
+/** The segments the engines play for the whole output (`buildSegments`), and its length. */
+function timelineOf(recipe: EditRecipe, infos: readonly VideoInfo[]): { segments: Segment[]; totalSec: number } {
+  const { clipTrims, durationSec } = planOutput(
+    infos[0],
+    { ...recipe, size: { kind: "quality", level: "high" }, splitSec: null },
+    infos.slice(1)
+  );
+  const ranges = clipTrims.map((trim, i) => trim ?? { start: 0, end: infos[i].durationSec });
+  return { segments: buildSegments(ranges, recipe.speed, recipe.reverse, recipe.loop), totalSec: durationSec };
+}
+
 /**
  * The clip and source time the export shows at output time `t`, from the same segments the engines
  * play (`buildSegments`) and the composer's own frame choice (`sourceFrameAt`): a sped-up, slowed or
@@ -24,12 +35,17 @@ export interface ClipTime {
  * throws like an export would.
  */
 export function outputToClipTime(recipe: EditRecipe, infos: readonly VideoInfo[], t: number): ClipTime {
-  const { clipTrims, durationSec } = planOutput(
-    infos[0],
-    { ...recipe, size: { kind: "quality", level: "high" }, splitSec: null },
-    infos.slice(1)
-  );
-  const ranges = clipTrims.map((trim, i) => trim ?? { start: 0, end: infos[i].durationSec });
-  const { clip, sec, outSec } = sourceFrameAt(buildSegments(ranges, recipe.speed, recipe.reverse, recipe.loop), t);
-  return { clip, sec, outSec, totalSec: durationSec };
+  const { segments, totalSec } = timelineOf(recipe, infos);
+  const { clip, sec, outSec } = sourceFrameAt(segments, t);
+  return { clip, sec, outSec, totalSec };
+}
+
+/**
+ * Output time `t`, moved if need be onto a frame of `clip` (merge order) in its first play
+ * (`clampToClipFrames`), so `outputToClipTime` shows that clip: at a clip's own edge, the time where its
+ * frame plays can land on the next clip's first frame, or the previous clip's last grid frame. Same
+ * inputs, and the same throw, as `outputToClipTime`.
+ */
+export function outputTimeInClip(recipe: EditRecipe, infos: readonly VideoInfo[], clip: number, t: number): number {
+  return clampToClipFrames(timelineOf(recipe, infos).segments, clip, t);
 }
