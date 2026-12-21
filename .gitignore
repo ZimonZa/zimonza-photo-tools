@@ -29,3 +29,17 @@ next-env.d.ts
 
 # vercel
 .vercel
+
+# brainstorm mockups
+.superpowers/
+
+# vitest browser-mode artifacts
+__screenshots__/
+.vitest-attachments/
+
+# ffmpeg.wasm assets copied from node_modules at dev/build time
+/public/ffmpeg/
+
+# playwright
+/test-results/
+/playwright-report/

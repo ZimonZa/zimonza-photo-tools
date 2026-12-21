@@ -6,13 +6,24 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:unit": "vitest run --project unit",
+    "test:browser": "node scripts/copy-ffmpeg-assets.mjs && vitest run --project browser",
+    "test:e2e": "npm run build && playwright test",
+    "predev": "node scripts/copy-ffmpeg-assets.mjs",
+    "prebuild": "node scripts/copy-ffmpeg-assets.mjs"
   },
   "dependencies": {
+    "@ffmpeg/core": "0.12.10",
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@mediabunny/aac-encoder": "1.66.1",
+    "@mediabunny/mp3-encoder": "1.66.1",
     "file-saver": "^2.0.5",
+    "gifenc": "^1.0.3",
     "jszip": "^3.10.1",
     "libheif-js": "^1.19.8",
     "lucide-react": "^0.460.0",
+    "mediabunny": "1.66.1",
     "next": "14.2",
     "next-themes": "^0.3.0",
     "pica": "^9.0.1",
@@ -24,15 +35,19 @@
     "zustand": "^4.5.5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/file-saver": "^2.0.7",
     "@types/node": "^20",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
+    "@vitest/browser-playwright": "^4.1.12",
     "autoprefixer": "^10.4.20",
     "eslint": "^8.57.1",
     "eslint-config-next": "14.2",
+    "playwright": "^1.65.1",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.15",
-    "typescript": "^5.6.3"
+    "typescript": "^5.6.3",
+    "vitest": "^4.1.12"
   }
 }

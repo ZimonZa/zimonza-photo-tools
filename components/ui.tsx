@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /* -------------------------------- Button ------------------------------- */
@@ -65,6 +65,7 @@ export function Segmented<T extends string>({
         <button
           key={opt.value}
           type="button"
+          aria-pressed={value === opt.value}
           onClick={() => onChange(opt.value)}
           className={cn(
             "flex-1 rounded-lg px-2 py-1.5 text-sm font-medium transition-all duration-200",
@@ -124,6 +125,64 @@ export function NumberField({
   );
 }
 
+/* ------------------------------- Unit field ---------------------------- */
+
+/**
+ * A number typed as text, with its unit after it ("px", "MB"). The caller parses and validates;
+ * `invalid` outlines it in amber. `label` shows above it; without one, give `ariaLabel`. `compact`
+ * is a short field for a few digits.
+ */
+export function UnitField({
+  label,
+  ariaLabel,
+  unit,
+  value,
+  onChange,
+  invalid = false,
+  inputMode = "decimal",
+  compact = false,
+}: {
+  label?: string;
+  ariaLabel?: string;
+  unit: string;
+  value: string;
+  onChange: (text: string) => void;
+  invalid?: boolean;
+  inputMode?: "numeric" | "decimal";
+  compact?: boolean;
+}) {
+  const id = useId();
+  const field = (
+    <span
+      className={cn(
+        "flex items-center rounded-xl border bg-card/60 transition-all duration-200 focus-within:border-accent/60 focus-within:shadow-glow",
+        invalid ? "border-amber-500/60" : "border-border"
+      )}
+    >
+      <input
+        id={id}
+        type="text"
+        inputMode={inputMode}
+        aria-label={label ? undefined : ariaLabel}
+        aria-invalid={invalid}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={cn("bg-transparent py-2 text-sm tabular-nums outline-none", compact ? "w-14 pl-3" : "w-full min-w-0 px-3")}
+      />
+      <span className="pr-3 text-xs font-medium text-muted-foreground">{unit}</span>
+    </span>
+  );
+  if (!label) return field;
+  return (
+    <div className="w-full min-w-0">
+      <label htmlFor={id} className="mb-1.5 block text-xs font-medium text-muted-foreground">
+        {label}
+      </label>
+      {field}
+    </div>
+  );
+}
+
 /* -------------------------------- Slider ------------------------------- */
 
 export function Slider({
@@ -154,6 +213,7 @@ export function Slider({
       </div>
       <input
         type="range"
+        aria-label={label}
         min={min}
         max={max}
         step={step}
@@ -174,13 +234,15 @@ export function Toggle({
   label,
   checked,
   onChange,
+  className,
 }: {
   label: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
+  className?: string;
 }) {
   return (
-    <label className="flex cursor-pointer items-center justify-between gap-3">
+    <label className={cn("flex cursor-pointer items-center justify-between gap-3", className)}>
       <span className="text-sm">{label}</span>
       <button
         type="button"
@@ -209,11 +271,14 @@ export function Toggle({
 
 export function SelectField<T extends string>({
   label,
+  ariaLabel,
   value,
   onChange,
   options,
 }: {
   label?: string;
+  /** Accessible name when there is no visible label. */
+  ariaLabel?: string;
   value: T;
   onChange: (value: T) => void;
   options: { value: T; label: string }[];
@@ -226,6 +291,7 @@ export function SelectField<T extends string>({
         </span>
       )}
       <select
+        aria-label={ariaLabel}
         value={value}
         onChange={(e) => onChange(e.target.value as T)}
         className="w-full rounded-xl border border-border bg-card/60 px-3 py-2 text-sm outline-none transition-all duration-200 focus:border-accent/60 focus:shadow-glow"
