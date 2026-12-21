@@ -5,9 +5,12 @@ import { Download, Loader2, X } from "lucide-react";
 import { Button, FieldGroup, Segmented, UnitField } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { MAX_TARGET_MB, MIN_TARGET_MB, mbText, parseMb } from "@/lib/video/target-mb";
+import { partWindows } from "@/lib/video/compose-plan";
 import { exportProgress, timeLeft } from "@/lib/video/messages";
 import { MB, type Container, type QualityLevel } from "@/lib/video/recipe";
 import { useVideoStore } from "@/store/useVideoStore";
+import { SplitControl, useSplitChoice } from "./export-options";
+import { PartsList, PRIMARY_LINK, SHARE_FAILED, ShareButton, sizeText, ZipButton } from "./export-result";
 import { FallbackDialog } from "./fallback-dialog";
 import { NoSoundBadge } from "./no-sound-badge";
 import { QualitySwitch } from "./quality-switch";
@@ -43,11 +46,13 @@ function SettingsStep({ onClose }: { onClose: () => void }) {
   const updateRecipe = useVideoStore((s) => s.updateRecipe);
   const startExport = useVideoStore((s) => s.startExport);
   const plan = useExportPlan();
+  const split = useSplitChoice();
   const [draft, setDraft] = useState(() => mbText(recipe.size.kind === "target" ? recipe.size.bytes / MB : targetMb));
   const mb = parseMb(draft);
   const isTarget = recipe.size.kind === "target";
   const draftInvalid = isTarget && mb === null;
-  const blocked = !plan?.ok || draftInvalid;
+  const blocked = !plan?.ok || draftInvalid || split.invalid;
+  const partCount = plan?.ok ? partWindows(plan.durationSec, recipe.splitSec).length : 1;
 
   const setTarget = (text: string) => {
     setDraft(text);
@@ -85,6 +90,8 @@ function SettingsStep({ onClose }: { onClose: () => void }) {
         )}
       </FieldGroup>
 
+      <SplitControl split={split} targetSize={isTarget} />
+
       <div className="space-y-2 rounded-xl border border-border bg-card/40 p-3 text-sm">
         {plan?.ok ? (
           <>
@@ -94,6 +101,7 @@ function SettingsStep({ onClose }: { onClose: () => void }) {
             </p>
             <p data-testid="export-estimate" className="tabular-nums text-muted-foreground">
               ≈ {(plan.estimatedBytes / MB).toFixed(1)} MB
+              {partCount > 1 && ` · ${partCount} parts`}
             </p>
           </>
         ) : (
@@ -130,9 +138,9 @@ function SettingsStep({ onClose }: { onClose: () => void }) {
 
 /**
  * Progress while exporting. The bar shows the current pass and never reaches 100% before the file
- * is ready; a target size names its pass ("Pass 2 of up to 4 — adjusting size") as each one starts
- * the bar again. Under the elapsed time, a guess at the time left in this pass once there is enough
- * of it to go on.
+ * is ready; a split names the part being made ("Part 2 of 3") and a target size its pass ("Pass 2
+ * of up to 4 — adjusting size") as each one starts the bar again. Under the elapsed time, a guess
+ * at the time left in this pass once there is enough of it to go on.
  */
 function RunningStep({ onClose }: { onClose: () => void }) {
   const state = useVideoStore((s) => s.exportState);
@@ -147,7 +155,9 @@ function RunningStep({ onClose }: { onClose: () => void }) {
   }, []);
   if (state.kind !== "running") return null;
   const { percent, pass } = exportProgress(state.progress, state.attempt, targetSize);
-  const left = timeLeft(state.progress, tick - state.passStartedAt, targetSize);
+  // Each part runs its own passes, so with parts the guess is for this pass too.
+  const left = timeLeft(state.progress, tick - state.passStartedAt, targetSize || state.part !== undefined);
+  const stage = [state.part && `Part ${state.part.index} of ${state.part.count}`, pass].filter(Boolean).join(" · ");
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2 text-sm">
@@ -160,13 +170,13 @@ function RunningStep({ onClose }: { onClose: () => void }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
-        aria-valuetext={pass ? `${pass}, ${percent}%` : undefined}
+        aria-valuetext={stage ? `${stage}, ${percent}%` : undefined}
         className="h-2.5 overflow-hidden rounded-full bg-muted"
       >
         <div className="h-full rounded-full bg-gradient-to-r from-accent to-accent2 transition-all" style={{ width: percent + "%" }} />
       </div>
       <div className="flex items-start justify-between gap-3 text-xs tabular-nums text-muted-foreground">
-        <span>{pass ? `${pass} · ${percent}%` : `${percent}%`}</span>
+        <span>{stage ? `${stage} · ${percent}%` : `${percent}%`}</span>
         <span className="flex shrink-0 flex-col items-end gap-0.5 text-right">
           <span>Elapsed {clock(tick - state.startedAt)}</span>
           {left && <span>{left}</span>}
@@ -194,38 +204,67 @@ function RunningStep({ onClose }: { onClose: () => void }) {
   );
 }
 
+/**
+ * The result. One file: the video, its size, Edit again, Share (where the browser can share it) and
+ * Download. A split: every part with its own Download and Share, then Download all (ZIP).
+ */
 function DoneStep({ onClose }: { onClose: () => void }) {
   const state = useVideoStore((s) => s.exportState);
   const muted = useVideoStore((s) => s.recipe.muted);
   const closeResult = useVideoStore((s) => s.closeResult);
+  const downloadZip = useVideoStore((s) => s.downloadZip);
+  const [shareFailed, setShareFailed] = useState(false);
   if (state.kind !== "done") return null;
-  const { result, url } = state;
+  const { files, picture } = state;
+  const onShareFailed = () => setShareFailed(true);
+  const editAgain = (
+    <Button
+      onClick={() => {
+        closeResult();
+        onClose();
+      }}
+      className="flex-1"
+    >
+      Edit again
+    </Button>
+  );
+  const shareError = shareFailed && (
+    <p role="alert" className="text-center text-sm text-amber-700 dark:text-amber-500">
+      {SHARE_FAILED}
+    </p>
+  );
+  const details = (
+    <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-sm font-medium tabular-nums">
+      {files.length > 1 ? `${files.length} parts` : sizeText(files[0].blob.size)} · {picture.width}×{picture.height}
+      {muted && <NoSoundBadge />}
+    </p>
+  );
+
+  if (files.length > 1) {
+    return (
+      <div className="space-y-4">
+        {details}
+        <PartsList files={files} onShareFailed={onShareFailed} />
+        {shareError}
+        <ZipButton zipping={state.zipping} error={state.zipError} onClick={() => void downloadZip()} />
+        <div className="flex">{editAgain}</div>
+      </div>
+    );
+  }
+  const [file] = files;
   return (
     <div className="space-y-4">
-      <video aria-label="Exported video" src={url} controls playsInline className="max-h-[50vh] w-full rounded-xl bg-black" />
-      <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-sm font-medium tabular-nums">
-        {(result.blob.size / MB).toFixed(2)} MB · {result.width}×{result.height}
-        {muted && <NoSoundBadge />}
-      </p>
+      <video aria-label="Exported video" src={file.url} controls playsInline className="max-h-[50vh] w-full rounded-xl bg-black" />
+      {details}
       <div className="flex gap-2">
-        <Button
-          onClick={() => {
-            closeResult();
-            onClose();
-          }}
-          className="flex-1"
-        >
-          Edit again
-        </Button>
-        <a
-          href={url}
-          download={result.fileName}
-          className="inline-flex flex-[2] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-accent to-accent2 px-4 py-2 text-sm font-medium text-accent-foreground shadow-glow transition-all hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
+        {editAgain}
+        <ShareButton file={file} onFailed={onShareFailed} />
+        <a href={file.url} download={file.fileName} className={cn(PRIMARY_LINK, "flex-[2]")}>
           <Download className="h-4 w-4" />
           Download
         </a>
       </div>
+      {shareError}
     </div>
   );
 }

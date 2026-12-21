@@ -2,7 +2,9 @@ import { act, createElement, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FallbackQuestion } from "@/lib/video/export";
-import { useVideoStore, type ExportState } from "@/store/useVideoStore";
+import { PLATFORM_LIMITS } from "@/lib/video/presets";
+import { BASE_RECIPE, EDIT_LIMITS } from "@/lib/video/recipe";
+import { useVideoStore, type DoneState, type ExportState, type OutputFile } from "@/store/useVideoStore";
 import { ExportView } from "./export-view";
 import { useExportGuards } from "./use-export-guards";
 
@@ -128,15 +130,35 @@ const INFO = {
   readableByMediabunny: true,
 };
 
+/** The export view over a ready clip with a fresh recipe; no quality samples (they would load the engines). */
 function showExport(exportState: ExportState, actions: Partial<ReturnType<typeof useVideoStore.getState>> = {}) {
   const file = new File([new Uint8Array(1000)], "clip.mp4", { type: "video/mp4" });
   useVideoStore.setState({
     load: { kind: "ready", file, info: INFO, previewUrl: null, proxy: false },
+    recipe: { ...BASE_RECIPE },
+    quality: { enabled: false, mode: "original", status: "idle", url: null, estimatedBytes: null },
     exportState,
     sizeDraftError: null,
     ...actions,
   });
 }
+
+/** A finished file of `bytes` bytes. */
+const outFile = (fileName: string, url: string, bytes = 10, durationSec: number | null = INFO.durationSec): OutputFile => ({
+  blob: new Blob([new Uint8Array(bytes)], { type: "video/mp4" }),
+  fileName,
+  url,
+  durationSec,
+});
+
+/** A finished video export of `files` at `width`×`height`. */
+const done = (files: OutputFile[], width = 2, height = 2): DoneState => ({
+  kind: "done",
+  files,
+  picture: { width, height },
+  zipping: false,
+  zipError: null,
+});
 
 const running = (confirm: FallbackQuestion | null): ExportState => ({
   kind: "running",
@@ -149,6 +171,24 @@ const running = (confirm: FallbackQuestion | null): ExportState => ({
 });
 
 const button = (label: string) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === label) as HTMLButtonElement;
+
+/** Type into a React text field the way a person does (the value setter React tracks, then an input event). */
+function typeInto(input: HTMLInputElement, text: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/** Make the browser say it can (or can't) share files; `share` is what the share sheet does. */
+function stubShare(canShare: boolean, share: () => Promise<void> = async () => {}) {
+  const shareSpy = vi.fn(share);
+  Object.defineProperty(navigator, "canShare", { value: () => canShare, configurable: true });
+  Object.defineProperty(navigator, "share", { value: shareSpy, configurable: true });
+  return shareSpy;
+}
+function unstubShare() {
+  Reflect.deleteProperty(navigator, "canShare");
+  Reflect.deleteProperty(navigator, "share");
+}
 
 describe("ExportView", () => {
   test("the slow-engine question: alertdialog copy, Continue says yes, Escape and Cancel say no", async () => {
@@ -225,26 +265,7 @@ describe("ExportView", () => {
 
   test("done: result video, size line, Download link and Edit again", async () => {
     const closeResult = vi.fn();
-    const blob = new Blob([new Uint8Array(1_234_567)], { type: "video/mp4" });
-    showExport(
-      {
-        kind: "done",
-        url: "blob:fake",
-        result: {
-          blob,
-          fileName: "clip-zimonza.mp4",
-          parts: [{ blob, fileName: "clip-zimonza.mp4", startSec: 0, endSec: INFO.durationSec }],
-          engine: "webcodecs",
-          width: 1280,
-          height: 720,
-          attempts: 1,
-          steppedDown: false,
-          elapsedMs: 10,
-          info: INFO,
-        },
-      },
-      { closeResult }
-    );
+    showExport(done([outFile("clip-zimonza.mp4", "blob:fake", 1_234_567)], 1280, 720), { closeResult });
     const onClose = vi.fn();
     await render(createElement(ExportView, { onClose }));
     expect(host.textContent).toContain("1.23 MB · 1280×720");
@@ -258,20 +279,7 @@ describe("ExportView", () => {
   });
 
   test("done, muted: the No sound badge shows with the result too", async () => {
-    const blob = new Blob([new Uint8Array(10)]);
-    const result = {
-      blob,
-      fileName: "clip-zimonza.mp4",
-      parts: [{ blob, fileName: "clip-zimonza.mp4", startSec: 0, endSec: INFO.durationSec }],
-      engine: "webcodecs" as const,
-      width: 1280,
-      height: 720,
-      attempts: 1,
-      steppedDown: false,
-      elapsedMs: 10,
-      info: INFO,
-    };
-    showExport({ kind: "done", url: "blob:fake", result });
+    showExport(done([outFile("clip-zimonza.mp4", "blob:fake")], 1280, 720));
     useVideoStore.setState((s) => ({ recipe: { ...s.recipe, muted: true } }));
     await render(createElement(ExportView, { onClose: () => {} }));
     expect(host.textContent).toContain("No sound");
@@ -289,6 +297,134 @@ describe("ExportView", () => {
     await act(async () => button("Back to editor").click());
     expect(closeResult).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
+  });
+
+  describe("split into parts", () => {
+    const STATUS = `WhatsApp Status (${PLATFORM_LIMITS.whatsappStatusSeconds} s)`;
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Part length in seconds"]');
+    const pressed = (label: string) => button(label).getAttribute("aria-pressed") === "true";
+    const splitSec = () => useVideoStore.getState().recipe.splitSec;
+    afterEach(unstubShare);
+
+    test("Off, WhatsApp Status and Custom set the split; Custom takes seconds from the minimum up", async () => {
+      showExport({ kind: "idle" });
+      await render(createElement(ExportView, { onClose: () => {} }));
+      expect(pressed("Off")).toBe(true);
+      expect(field()).toBeNull();
+
+      await act(async () => button(STATUS).click());
+      expect(splitSec()).toBe(PLATFORM_LIMITS.whatsappStatusSeconds);
+      expect(pressed(STATUS)).toBe(true);
+
+      await act(async () => button("Custom").click());
+      const custom = splitSec();
+      expect(field()!.value).toBe(String(custom));
+      // Under the minimum: refused, said why, and Start waits; the recipe keeps the last good length.
+      await act(async () => typeInto(field()!, String(EDIT_LIMITS.minSplitSec - 1)));
+      expect(host.textContent).toContain(`Parts must be at least ${EDIT_LIMITS.minSplitSec} seconds long.`);
+      expect(button("Start export").disabled).toBe(true);
+      expect(splitSec()).toBe(custom);
+      await act(async () => typeInto(field()!, String(EDIT_LIMITS.minSplitSec)));
+      expect(splitSec()).toBe(EDIT_LIMITS.minSplitSec);
+      expect(button("Start export").disabled).toBe(false);
+      expect(host.textContent).not.toContain("Parts must be at least");
+      // A 6 s clip in parts of 5 s.
+      expect(document.querySelector('[data-testid="export-estimate"]')!.textContent).toContain("· 2 parts");
+
+      await act(async () => button("Off").click());
+      expect(splitSec()).toBeNull();
+      expect(field()).toBeNull();
+      expect(document.querySelector('[data-testid="export-estimate"]')!.textContent).not.toContain("parts");
+    });
+
+    test("opens on the recipe's split; with a target size the line under it says each part is at or under the target", async () => {
+      showExport({ kind: "idle" });
+      useVideoStore.setState((s) => ({
+        recipe: { ...s.recipe, size: { kind: "target", bytes: 2_000_000 }, splitSec: PLATFORM_LIMITS.whatsappStatusSeconds },
+      }));
+      await render(createElement(ExportView, { onClose: () => {} }));
+      expect(pressed(STATUS)).toBe(true);
+      expect(host.textContent).toContain("Each part is at or under the target.");
+      await act(async () => button("Off").click());
+      expect(host.textContent).not.toContain("Each part is at or under the target.");
+      await act(async () => button("Custom").click());
+      expect(host.textContent).toContain("Each part is at or under the target.");
+      await act(async () => button("Best quality").click());
+      expect(host.textContent).not.toContain("Each part is at or under the target.");
+    });
+
+    test("while a split exports, the part being made shows with the percent", async () => {
+      showExport({ ...running(null), part: { index: 2, count: 3 } } as ExportState);
+      await render(createElement(ExportView, { onClose: () => {} }));
+      expect(host.textContent).toContain("Part 2 of 3 · 40%");
+      const bar = document.querySelector('[role="progressbar"]') as HTMLElement;
+      expect(bar.getAttribute("aria-valuetext")).toBe("Part 2 of 3, 40%");
+    });
+
+    test("the result lists each part with its size, length, Download and Share; Download all (ZIP) zips them", async () => {
+      const share = stubShare(true);
+      const downloadZip = vi.fn(async () => {});
+      const files = [1, 2, 3].map((n) => outFile(`clip-zimonza-part${n}.mp4`, `blob:part${n}`, n * 1_000_000, n < 3 ? 5 : 2.5));
+      showExport(done(files, 1280, 720), { downloadZip });
+      await render(createElement(ExportView, { onClose: () => {} }));
+
+      const items = Array.from(document.querySelectorAll('[aria-label="Parts"] li'));
+      expect(items).toHaveLength(3);
+      expect(items[0].textContent).toContain("clip-zimonza-part1.mp4");
+      expect(items[0].textContent).toContain("1.00 MB · 0:05.0");
+      expect(items[2].textContent).toContain("3.00 MB · 0:02.5");
+      const links = items.map((li) => li.querySelector("a[download]") as HTMLAnchorElement);
+      expect(links.map((a) => [a.getAttribute("download"), a.getAttribute("href"), a.getAttribute("aria-label")])).toEqual(
+        files.map((f, i) => [f.fileName, f.url, `Download part ${i + 1}`])
+      );
+      expect(host.textContent).toContain("1280×720");
+
+      await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Share part 2"]')!.click());
+      expect(share).toHaveBeenCalledWith({ files: [expect.objectContaining({ name: "clip-zimonza-part2.mp4" })] });
+
+      await act(async () => button("Download all (ZIP)").click());
+      expect(downloadZip).toHaveBeenCalledTimes(1);
+      await act(async () => useVideoStore.setState({ exportState: { ...done(files), zipping: true } }));
+      expect(button("Making ZIP…").disabled).toBe(true);
+      await act(async () => useVideoStore.setState({ exportState: { ...done(files), zipError: "Something went wrong: Out of memory" } }));
+      expect(document.querySelector('[role="alert"]')!.textContent).toBe("Something went wrong: Out of memory");
+    });
+
+    test("no Share where the browser can't share the files", async () => {
+      stubShare(false);
+      showExport(done([outFile("a-zimonza-part1.mp4", "blob:1"), outFile("a-zimonza-part2.mp4", "blob:2")]));
+      await render(createElement(ExportView, { onClose: () => {} }));
+      expect(document.querySelectorAll('[aria-label="Parts"] li')).toHaveLength(2);
+      expect(document.querySelector('button[aria-label^="Share"]')).toBeNull();
+    });
+  });
+
+  describe("Share", () => {
+    afterEach(unstubShare);
+
+    test("one file: Share opens the share sheet; a cancelled share shows nothing, a failed one says so", async () => {
+      const share = stubShare(true, async () => {
+        throw new DOMException("Share canceled", "AbortError");
+      });
+      showExport(done([outFile("clip-zimonza.mp4", "blob:one")]));
+      await render(createElement(ExportView, { onClose: () => {} }));
+      expect(document.querySelector('[aria-label="Parts"]')).toBeNull();
+      await act(async () => button("Share").click());
+      expect(share).toHaveBeenCalledWith({ files: [expect.objectContaining({ name: "clip-zimonza.mp4" })] });
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+
+      share.mockRejectedValueOnce(new Error("Permission denied"));
+      await act(async () => button("Share").click());
+      expect(document.querySelector('[role="alert"]')!.textContent).toBe("Couldn't share this file. Use Download instead.");
+    });
+
+    test("one file: no Share where the browser can't share it", async () => {
+      stubShare(false);
+      showExport(done([outFile("clip-zimonza.mp4", "blob:one")]));
+      await render(createElement(ExportView, { onClose: () => {} }));
+      expect(document.querySelector("a[download]")).not.toBeNull();
+      expect(Array.from(document.querySelectorAll("button")).some((b) => b.textContent === "Share")).toBe(false);
+    });
   });
 
   describe("progress", () => {
@@ -407,19 +543,6 @@ describe("ExportView", () => {
     test("Escape closes on idle, done and error (the last two via closeResult) and does nothing while running", async () => {
       const closeResult = vi.fn();
       const onClose = vi.fn();
-      const blob = new Blob([new Uint8Array(10)]);
-      const result = {
-        blob,
-        fileName: "a.mp4",
-        parts: [{ blob, fileName: "a.mp4", startSec: 0, endSec: INFO.durationSec }],
-        engine: "webcodecs" as const,
-        width: 2,
-        height: 2,
-        attempts: 1,
-        steppedDown: false,
-        elapsedMs: 1,
-        info: INFO,
-      };
       showExport({ kind: "idle" }, { closeResult });
       await render(createElement(ExportView, { onClose }));
 
@@ -431,7 +554,7 @@ describe("ExportView", () => {
       await act(async () => void press("Escape"));
       expect(onClose).toHaveBeenCalledTimes(1);
 
-      await act(async () => useVideoStore.setState({ exportState: { kind: "done", url: "blob:x", result } }));
+      await act(async () => useVideoStore.setState({ exportState: done([outFile("a.mp4", "blob:x")]) }));
       await act(async () => void press("Escape"));
       expect(closeResult).toHaveBeenCalledTimes(1);
       expect(onClose).toHaveBeenCalledTimes(2);
@@ -472,22 +595,7 @@ describe("ExportView", () => {
         open ? createElement(ExportView, { onClose: () => setOpen(false) }) : null
       );
     }
-    const doneState = (blob = new Blob([new Uint8Array(10)])): ExportState => ({
-      kind: "done",
-      url: "blob:x",
-      result: {
-        blob,
-        fileName: "a.mp4",
-        parts: [{ blob, fileName: "a.mp4", startSec: 0, endSec: INFO.durationSec }],
-        engine: "webcodecs",
-        width: 2,
-        height: 2,
-        attempts: 1,
-        steppedDown: false,
-        elapsedMs: 1,
-        info: INFO,
-      },
-    });
+    const doneState = (): ExportState => done([outFile("a.mp4", "blob:x")]);
     const trigger = () => document.getElementById("export-trigger") as HTMLButtonElement;
     const escape = () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 

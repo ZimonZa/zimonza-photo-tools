@@ -3,6 +3,7 @@ import { createJobQueue } from "@/lib/video/engines/job-queue";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { ExportCanceledError, TargetNotReachedError } from "@/lib/video/errors";
 import type { ExportOptions, ExportResult, FallbackAnswer, SamplePreview } from "@/lib/video/export";
+import { PLATFORM_LIMITS } from "@/lib/video/presets";
 import { EDIT_LIMITS, MB, type EditRecipe } from "@/lib/video/recipe";
 import { createVideoStore, QUALITY_DEBOUNCE_MS, type ProbeStatus, type VideoStoreDeps } from "@/store/useVideoStore";
 
@@ -59,6 +60,8 @@ function makeDeps(over: Partial<VideoStoreDeps> = {}) {
     makeProxy: vi.fn(async () => null),
     exportVideo: vi.fn(async () => result()),
     previewSample: vi.fn(async () => sample()),
+    zipParts: vi.fn(async () => new Blob(["zip"])),
+    saveFile: vi.fn(async () => {}),
     objectUrl: vi.fn(() => `blob:${++urlCount}`),
     revoke: vi.fn((u: string) => void revoked.push(u)),
     isMobile: vi.fn(() => false),
@@ -464,8 +467,8 @@ describe("export", () => {
     const done = store.getState().exportState;
     expect(done.kind).toBe("done");
     if (done.kind === "done") {
-      expect(done.result).toBe(r);
-      expect(done.url).toMatch(/^blob:/);
+      expect(done.files).toEqual([{ blob: r.blob, fileName: r.fileName, url: expect.stringMatching(/^blob:/), durationSec: INFO.durationSec }]);
+      expect(done.picture).toEqual({ width: r.width, height: r.height });
     }
   });
 
@@ -657,8 +660,135 @@ describe("export", () => {
     const s = store.getState().exportState;
     if (s.kind !== "done") throw new Error("not done");
     store.getState().closeResult();
-    expect(revoked).toContain(s.url);
+    expect(revoked).toContain(s.files[0].url);
     expect(store.getState().exportState.kind).toBe("idle");
+  });
+
+  describe("split into parts", () => {
+    /** A result in `count` parts of `partSec` seconds each, named the way the engine names them. */
+    const split = (count: number, partSec = 5): ExportResult => {
+      const parts = Array.from({ length: count }, (_, i) => ({
+        blob: new Blob([`part ${i + 1}`]),
+        fileName: `a-zimonza-part${i + 1}.mp4`,
+        startSec: i * partSec,
+        endSec: (i + 1) * partSec,
+      }));
+      return { ...result(parts[0].blob), fileName: parts[0].fileName, parts };
+    };
+    const doneState = (store: Awaited<ReturnType<typeof ready>>["store"]) => {
+      const s = store.getState().exportState;
+      if (s.kind !== "done") throw new Error("not done");
+      return s;
+    };
+
+    test("WhatsApp Status sets the Status-length split; a destination preset clears it", async () => {
+      const { store } = await ready();
+      store.getState().choosePreset("whatsapp-status");
+      expect(store.getState().recipe.splitSec).toBe(PLATFORM_LIMITS.whatsappStatusSeconds);
+      store.getState().choosePreset("ig-reel");
+      expect(store.getState().recipe.splitSec).toBeNull();
+    });
+
+    test("the result keeps every part, each with its own url and length, and closeResult revokes them all", async () => {
+      const r = split(3);
+      const { store, revoked, deps } = await ready({ exportVideo: vi.fn(async () => r) });
+      store.getState().updateRecipe({ splitSec: 5 });
+      await store.getState().startExport();
+      expect(vi.mocked(deps.exportVideo).mock.calls[0][0].splitSec).toBe(5);
+      const s = doneState(store);
+      expect(s.files.map((f) => [f.fileName, f.blob, f.durationSec])).toEqual(r.parts.map((p) => [p.fileName, p.blob, 5]));
+      const urls = s.files.map((f) => f.url);
+      expect(new Set(urls).size).toBe(3);
+      for (const part of r.parts) expect(deps.objectUrl).toHaveBeenCalledWith(part.blob);
+      store.getState().closeResult();
+      expect(revoked).toEqual(expect.arrayContaining(urls));
+    });
+
+    test("a new export, a new file and reset each revoke every part's url", async () => {
+      const { store, revoked } = await ready({ exportVideo: vi.fn(async () => split(2)) });
+      const urlsOfDone = () => doneState(store).files.map((f) => f.url);
+      await store.getState().startExport();
+      let urls = urlsOfDone();
+      await store.getState().startExport();
+      expect(revoked).toEqual(expect.arrayContaining(urls));
+      urls = urlsOfDone();
+      await store.getState().openFile(file("b.mp4"));
+      expect(revoked).toEqual(expect.arrayContaining(urls));
+      await store.getState().startExport();
+      urls = urlsOfDone();
+      store.getState().reset();
+      expect(revoked).toEqual(expect.arrayContaining(urls));
+    });
+
+    test("a part status names the part while it runs; each part's pass starts from 0", async () => {
+      const run = deferred<ExportResult>();
+      let opts!: ExportOptions;
+      const { store } = await ready({
+        exportVideo: (_r, o) => {
+          opts = o;
+          return run.promise;
+        },
+      });
+      const p = store.getState().startExport();
+      const running = () => {
+        const s = store.getState().exportState;
+        if (s.kind !== "running") throw new Error("not running");
+        return s;
+      };
+      expect(running().part).toBeUndefined();
+      opts.onStatus?.({ phase: "part", index: 1, count: 3 });
+      opts.onStatus?.({ phase: "encoding", engine: "webcodecs", attempt: 1 });
+      opts.onProgress?.(0.9);
+      opts.onStatus?.({ phase: "part", index: 2, count: 3 });
+      expect(running()).toMatchObject({ part: { index: 2, count: 3 }, statusText: "Part 2 of 3" });
+      opts.onStatus?.({ phase: "encoding", engine: "webcodecs", attempt: 1 });
+      expect(running()).toMatchObject({ part: { index: 2, count: 3 }, attempt: 1, progress: 0 });
+      run.resolve(split(3));
+      await p;
+    });
+
+    test("downloadZip zips every part and saves the ZIP under the video's name", async () => {
+      const zip = deferred<Blob>();
+      const zipBlob = new Blob(["zip"]);
+      const zipParts = vi.fn(() => zip.promise);
+      const saveFile = vi.fn(async () => {});
+      const r = split(3);
+      const { store } = await ready({ exportVideo: vi.fn(async () => r), zipParts, saveFile });
+      await store.getState().startExport();
+      const p = store.getState().downloadZip();
+      expect(doneState(store).zipping).toBe(true);
+      zip.resolve(zipBlob);
+      await p;
+      expect(zipParts).toHaveBeenCalledWith(r.parts.map((part) => expect.objectContaining({ blob: part.blob, fileName: part.fileName })));
+      expect(saveFile).toHaveBeenCalledWith(zipBlob, "a-zimonza.zip");
+      expect(doneState(store)).toMatchObject({ zipping: false, zipError: null });
+    });
+
+    test("a ZIP that fails says why, and trying again clears it", async () => {
+      const zipParts = vi.fn().mockRejectedValueOnce(new Error("Out of memory")).mockResolvedValueOnce(new Blob(["zip"]));
+      const saveFile = vi.fn(async () => {});
+      const { store } = await ready({ exportVideo: vi.fn(async () => split(2)), zipParts, saveFile });
+      await store.getState().startExport();
+      await store.getState().downloadZip();
+      expect(doneState(store)).toMatchObject({ zipping: false, zipError: "Something went wrong: Out of memory" });
+      expect(saveFile).not.toHaveBeenCalled();
+      await store.getState().downloadZip();
+      expect(doneState(store)).toMatchObject({ zipping: false, zipError: null });
+      expect(saveFile).toHaveBeenCalledTimes(1);
+    });
+
+    test("a ZIP still being made when the result closes is never saved", async () => {
+      const zip = deferred<Blob>();
+      const saveFile = vi.fn(async () => {});
+      const { store } = await ready({ exportVideo: vi.fn(async () => split(2)), zipParts: () => zip.promise, saveFile });
+      await store.getState().startExport();
+      const p = store.getState().downloadZip();
+      store.getState().closeResult();
+      zip.resolve(new Blob(["zip"]));
+      await p;
+      expect(saveFile).not.toHaveBeenCalled();
+      expect(store.getState().exportState.kind).toBe("idle");
+    });
   });
 });
 
@@ -818,7 +948,7 @@ describe("superseded work", () => {
     store.getState().reset();
     await vi.advanceTimersByTimeAsync(QUALITY_DEBOUNCE_MS * 3);
     expect(deps.previewSample).not.toHaveBeenCalled();
-    expect(revoked).toEqual(expect.arrayContaining([done.url, sampleUrl, load.kind === "ready" ? load.previewUrl : null]));
+    expect(revoked).toEqual(expect.arrayContaining([done.files[0].url, sampleUrl, load.kind === "ready" ? load.previewUrl : null]));
     expect(store.getState().load.kind).toBe("empty");
     expect(store.getState().exportState.kind).toBe("idle");
   });

@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Download, RotateCcw } from "lucide-react";
 import { SelectField, UnitField } from "@/components/ui";
 import { mbText, parseMb } from "@/lib/video/target-mb";
-import { STUDIO_PRESETS, type PresetId } from "@/lib/video/presets";
+import { VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
 import { useVideoStore } from "@/store/useVideoStore";
 import { QualitySwitch } from "./quality-switch";
 import { useExportPlan } from "./use-export-plan";
@@ -42,7 +42,7 @@ function usePresetPicker() {
   }, [asking]);
 
   const mb = parseMb(draft);
-  const options = STUDIO_PRESETS.map((p) => ({
+  const options = VIDEO_PRESETS.map((p) => ({
     value: p.id,
     label: p.id === "form" && presetId === "form" ? `Form upload (under ${mbText(targetMb)} MB)` : p.label,
   }));

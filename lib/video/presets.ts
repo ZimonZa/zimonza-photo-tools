@@ -43,9 +43,6 @@ export const VIDEO_PRESETS: VideoPreset[] = [
   { id: "custom", label: "Custom" },
 ];
 
-/** Presets the studio offers: those that split need the split UI. Phase 3B adds the split UI; remove this filter then. */
-export const STUDIO_PRESETS: VideoPreset[] = VIDEO_PRESETS.filter((p) => typeof p.splitSec !== "number");
-
 const DEFAULT_FORM_MB = 10;
 
 /** Overlay a preset's frame, size and container on a recipe; fields the preset leaves out are kept. */

@@ -182,6 +182,16 @@ export async function tapOrClick(loc: Locator, info: TestInfo): Promise<void> {
   else await loc.click();
 }
 
+export const exportDialog = (page: Page) => page.getByRole("dialog", { name: "Export" });
+
+/** Open the export view from the top bar's Export button and wait for it. */
+export async function openExport(page: Page): Promise<Locator> {
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  const dialog = exportDialog(page);
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
 /** Open the editor and wait for its dropzone. */
 export async function gotoStudio(page: Page): Promise<void> {
   await page.goto("/video/");

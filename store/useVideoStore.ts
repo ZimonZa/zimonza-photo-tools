@@ -1,3 +1,4 @@
+import { saveAs } from "file-saver";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 import type { VideoInfo } from "@/lib/video/engines/types";
 import { isMobileDevice } from "@/lib/video/estimate";
@@ -5,6 +6,7 @@ import { remapCrop } from "@/lib/video/frame";
 import { describeExportError, describeStudioStatus } from "@/lib/video/messages";
 import { applyPreset, VIDEO_PRESETS, type PresetId } from "@/lib/video/presets";
 import { BASE_RECIPE, EDIT_LIMITS, isTimelineRecipe, MB, type Container, type EditRecipe } from "@/lib/video/recipe";
+import { outputStem } from "@/lib/video/outputs/common";
 import { clipToOutputTime } from "@/lib/video/timeline";
 import type {
   ExportOptions,
@@ -42,6 +44,15 @@ export type LoadState =
   | { kind: "ready"; file: File; info: VideoInfo; previewUrl: string | null; proxy: boolean }
   | { kind: "error"; file: File; message: string };
 
+/** A finished file and the object URL its preview, Download and Share use. */
+export interface OutputFile {
+  blob: Blob;
+  fileName: string;
+  url: string;
+  /** Its length in seconds (a video part); null when not known. */
+  durationSec: number | null;
+}
+
 export type ExportState =
   | { kind: "idle" }
   | {
@@ -59,9 +70,23 @@ export type ExportState =
       passStartedAt: number;
       /** The slow-engine question while it waits for an answer (with `mp4Instead` when MP4 is offered). */
       confirm: FallbackQuestion | null;
+      /** A split export: the part being made (1-based) and how many there are. */
+      part?: { index: number; count: number };
     }
-  | { kind: "done"; result: ExportResult; url: string }
+  | DoneState
   | { kind: "error"; message: string; hint?: string };
+
+/** A finished export. */
+export interface DoneState {
+  kind: "done";
+  /** Every file made, in order: the parts of a split, else the one file. */
+  files: OutputFile[];
+  /** The picture's size. */
+  picture: { width: number; height: number };
+  /** "Download all (ZIP)" is being made, and why the last one failed. */
+  zipping: boolean;
+  zipError: string | null;
+}
 
 export interface QualityState {
   enabled: boolean;
@@ -86,6 +111,10 @@ export interface VideoStoreDeps {
   canPlay(file: File): Promise<boolean>;
   makeProxy(file: File, info: VideoInfo, signal: AbortSignal): Promise<Blob | null>;
   exportVideo(recipe: EditRecipe, options: ExportOptions): Promise<ExportResult>;
+  /** One ZIP of the parts (`zipParts`). */
+  zipParts(parts: readonly { blob: Blob; fileName: string }[]): Promise<Blob>;
+  /** Hands a file to the browser's download (file-saver's `saveAs`). */
+  saveFile(blob: Blob, fileName: string): Promise<void>;
   previewSample(recipe: EditRecipe, atSec: number, options: { signal?: AbortSignal }): Promise<SamplePreview | null>;
   objectUrl(b: Blob | File): string;
   revoke(url: string): void;
@@ -154,7 +183,10 @@ export interface VideoState {
    * the recipe MP4, so the editor shows what is being made and a re-export doesn't ask again.
    */
   answerFallback(answer: FallbackAnswer): void;
+  /** Close the result (or error) and revoke its files' URLs. */
   closeResult(): void;
+  /** Zip every part of the result and save the ZIP as `<name>-zimonza.zip`. */
+  downloadZip(): Promise<void>;
 }
 
 /** Real engines; export.ts pulls in the encoders, so it is only imported when an export or sample runs. */
@@ -168,6 +200,9 @@ export const defaultDeps: VideoStoreDeps = {
   canPlay: async (file) => (await import("@/lib/video/playback")).canPlayNatively(file),
   makeProxy: async (file, info, signal) => (await import("@/lib/video/playback")).makePreviewProxy(file, info, signal),
   exportVideo: async (recipe, options) => (await import("@/lib/video/export")).exportVideo(recipe, options),
+  zipParts: async (parts) => (await import("@/lib/video/zip-parts")).zipParts(parts),
+  // Static: file-saver is CommonJS, and a dynamic import of it has no `saveAs` in the browser bundle.
+  saveFile: async (blob, fileName) => saveAs(blob, fileName),
   previewSample: async (recipe, atSec, options) => (await import("@/lib/video/export")).previewSample(recipe, atSec, options),
   objectUrl: (b) => URL.createObjectURL(b),
   revoke: (url) => URL.revokeObjectURL(url),
@@ -295,6 +330,11 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       }, QUALITY_DEBOUNCE_MS);
     };
 
+    /** Revoke the URLs of a finished export's files. */
+    const revokeResult = (state: ExportState) => {
+      if (state.kind === "done") for (const f of state.files) deps.revoke(f.url);
+    };
+
     const releaseClip = () => {
       loadRun++;
       // Cancel a running export: answer an open question "no", abort, and make its late results stale.
@@ -311,8 +351,17 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       const { load, quality, exportState } = get();
       if (load.kind === "ready" && load.previewUrl) deps.revoke(load.previewUrl);
       if (quality.url) deps.revoke(quality.url);
-      if (exportState.kind === "done") deps.revoke(exportState.url);
+      revokeResult(exportState);
     };
+
+    /** A finished video export: every part with its own object URL. */
+    const finishedVideo = (result: ExportResult): ExportState => ({
+      kind: "done",
+      files: result.parts.map((p) => ({ blob: p.blob, fileName: p.fileName, url: deps.objectUrl(p.blob), durationSec: p.endSec - p.startSec })),
+      picture: { width: result.width, height: result.height },
+      zipping: false,
+      zipError: null,
+    });
 
     const clipDefaults = (): Pick<
       VideoState,
@@ -479,8 +528,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
         const recipe = fullRecipe();
         if (!recipe || get().exportState.kind === "running") return;
         stopSample();
-        const previous = get().exportState;
-        if (previous.kind === "done") deps.revoke(previous.url);
+        revokeResult(get().exportState);
         const startedAt = deps.now();
         set((s) => ({
           quality: { ...s.quality, status: s.quality.status === "working" ? "idle" : s.quality.status },
@@ -518,6 +566,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
               if (run !== exportRun) return;
               const statusText = describeStudioStatus(status);
               downloading = status.phase === "loading-engine";
+              if (status.phase === "part") return patchRunning({ statusText, part: { index: status.index, count: status.count } });
               if (status.phase !== "encoding") return patchRunning({ statusText });
               passText = statusText;
               patchRunning({ statusText, attempt: status.attempt, progress: 0, passStartedAt: deps.now() });
@@ -532,7 +581,7 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
           });
           if (run !== exportRun) return; // superseded by a new clip or export
           if (controller.signal.aborted) set({ exportState: { kind: "idle" } });
-          else set({ exportState: { kind: "done", result, url: deps.objectUrl(result.blob) } });
+          else set({ exportState: finishedVideo(result) });
         } catch (e) {
           if (run !== exportRun) return;
           const described = describeExportError(e, targetBytes);
@@ -568,10 +617,31 @@ export function createVideoStore(deps: VideoStoreDeps): UseBoundStore<StoreApi<V
       },
 
       closeResult() {
-        const { exportState } = get();
-        if (exportState.kind === "done") deps.revoke(exportState.url);
+        revokeResult(get().exportState);
         set({ exportState: { kind: "idle" } });
         scheduleSample();
+      },
+
+      async downloadZip() {
+        const { exportState, load } = get();
+        if (exportState.kind !== "done" || exportState.zipping || load.kind !== "ready") return;
+        let shown: DoneState = { ...exportState, zipping: true, zipError: null };
+        set({ exportState: shown });
+        // The result can be closed (or replaced) while zipping; then the ZIP is dropped.
+        const isShown = () => get().exportState === shown;
+        const update = (patch: Partial<DoneState>) => {
+          if (!isShown()) return;
+          shown = { ...shown, ...patch };
+          set({ exportState: shown });
+        };
+        try {
+          const zip = await deps.zipParts(exportState.files);
+          if (!isShown()) return;
+          await deps.saveFile(zip, `${outputStem(load.file.name)}.zip`);
+          update({ zipping: false });
+        } catch (e) {
+          update({ zipping: false, zipError: describeExportError(e, null)?.message ?? null });
+        }
       },
     };
   });

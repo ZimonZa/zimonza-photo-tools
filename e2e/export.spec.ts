@@ -1,15 +1,6 @@
 import { statSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
-import { estimate, gotoStudio, openClip, presetPicker } from "./fixtures";
-
-const exportDialog = (page: Page) => page.getByRole("dialog", { name: "Export" });
-
-async function openExport(page: Page) {
-  await page.getByRole("button", { name: "Export", exact: true }).click();
-  const dialog = exportDialog(page);
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
+import { expect, test } from "@playwright/test";
+import { estimate, exportDialog, gotoStudio, openClip, openExport, presetPicker } from "./fixtures";
 
 test.beforeEach(async ({ page }) => gotoStudio(page));
 
